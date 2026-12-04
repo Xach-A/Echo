@@ -30,6 +30,14 @@ std::string stem(const AudioDeviceInfo& d) {
     return s;
 }
 
+// VB-CABLE's extra multichannel playback endpoint ("CABLE In 16ch", or
+// "CABLE In 16 Ch" on some installs). Its name comes from the driver, unlike the
+// main endpoint's, which Windows can reset to a generic "Speakers".
+bool isMultichannelExtra(const AudioDeviceInfo& d) {
+    const std::string s = stem(d);
+    return s.find("16ch") != std::string::npos;
+}
+
 } // namespace
 
 std::vector<CablePair> findCablePairs(const std::vector<AudioDeviceInfo>& devices) {
@@ -41,22 +49,32 @@ std::vector<CablePair> findCablePairs(const std::vector<AudioDeviceInfo>& device
     // Score every playback/recording combination; same driver is required.
     struct Candidate {
         size_t r, c;
-        int score;
+        int rank;
     };
     std::vector<Candidate> cands;
     for (size_t ri = 0; ri < renders.size(); ++ri)
         for (size_t ci = 0; ci < captures.size(); ++ci) {
             const auto* r = renders[ri];
             const auto* c = captures[ci];
+            // Whether the two endpoints belong to one cable at all.
             int score = 0;
             if (!r->interfaceName.empty() && r->interfaceName == c->interfaceName) score += 4;
             if (!r->containerId.empty() && r->containerId == c->containerId) score += 2;
-            if (stem(*r) == stem(*c)) score += 3;
-            if (score >= 4) cands.push_back({ri, ci, score});
+            if (score < 4 && stem(*r) == stem(*c)) score += 3;
+            if (score < 4) continue;
+            // Which playback endpoint is the cable's main one. Friendly names
+            // are only a hint: after a driver reinstall Windows may name the
+            // main endpoint plain "Speakers", so the matching channel layout
+            // and the driver-named 16-channel extra decide as well.
+            int rank = score;
+            if (stem(*r) == stem(*c)) rank += 3;
+            if (r->mixFormat.channels > 0 && r->mixFormat.channels == c->mixFormat.channels) rank += 2;
+            if (isMultichannelExtra(*r)) rank -= 4;
+            cands.push_back({ri, ci, rank});
         }
-    // Best matches first, so "CABLE Input" (same name stem as "CABLE Output")
-    // wins over "CABLE In 16ch" regardless of enumeration order.
-    std::stable_sort(cands.begin(), cands.end(), [](const Candidate& a, const Candidate& b) { return a.score > b.score; });
+    // Best matches first, so "CABLE Input" wins over "CABLE In 16ch"
+    // regardless of enumeration order or what the endpoints are called.
+    std::stable_sort(cands.begin(), cands.end(), [](const Candidate& a, const Candidate& b) { return a.rank > b.rank; });
     std::vector<int> partner(renders.size(), -1);
     std::vector<bool> secondary(renders.size(), false), captureUsed(captures.size(), false);
     for (const auto& k : cands)

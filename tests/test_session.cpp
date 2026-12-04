@@ -950,3 +950,45 @@ TEST_CASE("virtual cables: the virtual mic plays into its cable in exclusive mod
     mc.replaceSession(std::move(mine));
     CHECK_FALSE(mc.session().buses[1].output.exclusive);
 }
+
+TEST_CASE("virtual cables: a virtual mic saved on VB-CABLE's 16-channel input moves to the main input once") {
+    FakeBackend backend;
+    backend.addDevice("mic", "USB Mic", false, 1, 48000, true);
+    backend.addDevice("phones", "Headphones", true, 2, 48000, true);
+    // After a reinstall Windows may call the main input plain "Speakers".
+    backend.addDevice("cable16", "CABLE In 16 Ch (2- VB-Audio Virtual Cable)", true, 16, 48000, false, true);
+    backend.devs.back().info.isCableSecondary = true;
+    backend.addDevice("cable_in", "Speakers (2- VB-Audio Virtual Cable)", true, 2, 48000, false, true);
+    backend.addDevice("cable_out", "CABLE Output (2- VB-Audio Virtual Cable)", false, 2, 48000, false, true);
+    backend.cablePartners["cable16"] = "cable_out";
+    backend.cablePartners["cable_in"] = "cable_out";
+    MixerController mc(backend);
+    mc.session().autoNoiseSuppression = false;
+    mc.createDefaultSession();
+    REQUIRE(mc.session().buses[1].kind == BusKind::Virtual);
+    mc.takeNotices();
+
+    // Saved by an older version with the virtual mic on the 16-channel input.
+    Session old;
+    std::vector<std::string> warn;
+    REQUIRE(sessionFromJson(sessionToJson(mc.session()), old, &warn));
+    old.configVersion = 7;
+    old.buses[1].output.deviceId = "cable16";
+    old.buses[1].output.deviceName = "CABLE In 16 Ch (2- VB-Audio Virtual Cable)";
+    mc.replaceSession(std::move(old));
+    CHECK(mc.session().buses[1].output.deviceId == "cable_in");
+    CHECK(mc.session().buses[1].output.deviceName == "Speakers (2- VB-Audio Virtual Cable)");
+    CHECK(mc.session().buses[0].output.deviceId != "cable_in");
+    const auto notes = mc.takeNotices();
+    REQUIRE(notes.size() == 1);
+    CHECK(notes[0].find("Speakers") != std::string::npos);
+
+    // Chosen again by the user afterwards: kept (no upgrade again).
+    Session mine;
+    REQUIRE(sessionFromJson(sessionToJson(mc.session()), mine, &warn));
+    mine.buses[1].output.deviceId = "cable16";
+    mine.buses[1].output.deviceName = "CABLE In 16 Ch (2- VB-Audio Virtual Cable)";
+    mc.replaceSession(std::move(mine));
+    CHECK(mc.session().buses[1].output.deviceId == "cable16");
+    CHECK(mc.takeNotices().empty());
+}

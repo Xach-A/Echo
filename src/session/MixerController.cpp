@@ -1082,6 +1082,35 @@ void MixerController::migrateSession() {
             if (b.kind == BusKind::Virtual) b.output.exclusive = true;
         dirty_ = true;
     }
+    if (session_.configVersion < 8) {
+        // Older versions could pick VB-CABLE's extra 16-channel input as a
+        // virtual mic's cable (after Windows renamed the main one "Speakers"),
+        // where apps listening on the cable may not hear it. Move such buses
+        // to the same cable's main input once.
+        const auto devs = backend_.devices();
+        for (auto& b : session_.buses) {
+            if (b.kind != BusKind::Virtual || b.output.deviceId.empty()) continue;
+            const auto cur = std::find_if(devs.begin(), devs.end(),
+                                          [&](const BackendDevice& d) { return d.render && d.id == b.output.deviceId; });
+            if (cur == devs.end() || !cur->isCableSecondary) continue;
+            const std::string capId = backend_.cablePartnerOfRender(cur->id);
+            if (capId.empty()) continue;
+            for (const auto& d : devs) {
+                if (!d.render || !d.active || !d.isCable || d.isCableSecondary) continue;
+                if (backend_.cablePartnerOfRender(d.id) != capId) continue;
+                const bool used = std::any_of(session_.buses.begin(), session_.buses.end(),
+                                              [&](const BusModel& o) { return o.output.deviceId == d.id; });
+                if (used) break;
+                ECHO_LOG_INFO("Session upgrade: virtual bus '%s' moved from '%s' to '%s'", b.name.c_str(),
+                              cur->name.c_str(), d.name.c_str());
+                notices_.push_back("'" + b.name + "' now plays into " + d.name + ", the cable's main input.");
+                b.output.deviceId = d.id;
+                b.output.deviceName = d.name;
+                break;
+            }
+        }
+        dirty_ = true;
+    }
     if (session_.configVersion < 2) {
         // Noise suppression became a default part of microphone inputs. Add
         // it once to microphones of older sessions; afterwards the user's
