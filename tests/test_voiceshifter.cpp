@@ -26,8 +26,11 @@ double ratio(double semitones) { return std::pow(2.0, semitones / 12.0); }
 std::vector<float> shift(std::vector<float> x, double pitch, double formant, int block = 256, double sr = kSr) {
     VoiceShifter v;
     v.prepare(sr);
-    v.setPitchRatio(static_cast<float>(ratio(pitch)));
-    v.setFormantRatio(static_cast<float>(ratio(formant)));
+    // (Worked out as the pitch effect does it. Not every Windows rounds pow()
+    // of a float and of a double to the same last digit, and with another last
+    // digit the pieces lie elsewhere by up to 0.005 samples after a second.)
+    v.setPitchRatio(std::pow(2.0f, static_cast<float>(pitch) / 12.0f));
+    v.setFormantRatio(std::pow(2.0f, static_cast<float>(formant) / 12.0f));
     const size_t n = x.size();
     x.resize(n + static_cast<size_t>(v.latency()));
     for (size_t i = 0; i < x.size(); i += static_cast<size_t>(block)) {
