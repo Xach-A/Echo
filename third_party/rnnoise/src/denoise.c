@@ -183,10 +183,21 @@ static void idct(float *out, const float *in) {
 }
 #endif
 
+/* Added for Echo: a faster FFT, see rnnoise.h. */
+static rnnoise_transform forward_hook = NULL, inverse_hook = NULL;
+void rnnoise_set_transform(rnnoise_transform forward, rnnoise_transform inverse) {
+  forward_hook = forward;
+  inverse_hook = inverse;
+}
+
 static void forward_transform(kiss_fft_cpx *out, const float *in) {
   int i;
   kiss_fft_cpx x[WINDOW_SIZE];
   kiss_fft_cpx y[WINDOW_SIZE];
+  if (forward_hook) {
+    forward_hook((float *)out, in);
+    return;
+  }
   for (i=0;i<WINDOW_SIZE;i++) {
     x[i].r = in[i];
     x[i].i = 0;
@@ -201,6 +212,10 @@ static void inverse_transform(float *out, const kiss_fft_cpx *in) {
   int i;
   kiss_fft_cpx x[WINDOW_SIZE];
   kiss_fft_cpx y[WINDOW_SIZE];
+  if (inverse_hook) {
+    inverse_hook(out, (const float *)in);
+    return;
+  }
   for (i=0;i<FREQ_SIZE;i++) {
     x[i] = in[i];
   }

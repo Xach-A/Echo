@@ -25,7 +25,8 @@ public:
     // [1, samples]. Output: features float [1, frames, dim()] from
     // transformer layer `layer` (counting from 1; 0 = the last, as RVC v2
     // uses; v1 uses layer 9 projected to 256 values, finalProj = true).
-    bool buildGraph(int samples, int layer, bool finalProj, std::vector<uint8_t>& out, std::string* error) const;
+    // `half`: calculates in half precision inside (for graphics cards).
+    bool buildGraph(int samples, int layer, bool finalProj, std::vector<uint8_t>& out, std::string* error, bool half = false) const;
     int dim() const { return dim_; }
     int layers() const { return layers_; }
 

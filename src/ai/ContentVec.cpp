@@ -65,7 +65,8 @@ bool ContentVecModel::param(const std::string& name, W& out) const {
     return true;
 }
 
-bool ContentVecModel::buildGraph(int samples, int layer, bool finalProj, std::vector<uint8_t>& out, std::string* error) const {
+bool ContentVecModel::buildGraph(int samples, int layer, bool finalProj, std::vector<uint8_t>& out, std::string* error,
+                                 bool half) const {
     const int64_t F = framesFor(samples);
     if (layer <= 0 || layer > layers_) layer = layers_;
     if (F < 1) {
@@ -79,27 +80,26 @@ bool ContentVecModel::buildGraph(int samples, int layer, bool finalProj, std::ve
         if (!param(name, w) && missing.empty()) missing = name;
         return w;
     };
-    auto constant = [&](const W& w) { return g.constant(w.shape, w.v); };
+    auto constant = [&](W w) { return g.constant(std::move(w.shape), std::move(w.v)); };
     auto gelu = [&](const std::string& x) { // exact (erf) GELU
         const std::string e = g.op("Erf", {g.op("Mul", {x, g.scalar(static_cast<float>(1.0 / std::sqrt(2.0)))})});
         return g.op("Mul", {g.op("Mul", {x, g.scalar(0.5f)}), g.op("Add", {e, g.scalar(1.0f)})});
     };
     // x [.., in] -> [.., out] with a [out, in] weight.
     auto linear = [&](const std::string& x, const std::string& prefix) {
-        const W w = need(prefix + ".weight"), b = need(prefix + ".bias");
+        W w = need(prefix + ".weight"), b = need(prefix + ".bias");
         if (w.shape.size() != 2) return x;
         const int64_t o = w.shape[0], in = w.shape[1];
-        std::vector<float> t(w.v.size());
-        for (int64_t r = 0; r < o; ++r)
-            for (int64_t c = 0; c < in; ++c) t[static_cast<size_t>(c * o + r)] = w.v[static_cast<size_t>(r * in + c)];
-        return g.op("Add", {g.op("MatMul", {x, g.constant({in, o}, t)}), constant(b)});
+        return g.op("Add", {g.op("MatMul", {x, g.constant({in, o}, transposed(w.v, o, in))}), constant(std::move(b))});
     };
     auto layerNorm = [&](const std::string& x, const std::string& prefix) {
         return g.op("LayerNormalization", {x, constant(need(prefix + ".weight")), constant(need(prefix + ".bias"))},
                     {attrInt("axis", -1), attrFloat("epsilon", 1e-5f)});
     };
 
-    const std::string audio = g.input("audio", OnnxType::Float, {1, samples});
+    std::string audio = g.input("audio", OnnxType::Float, {1, samples});
+    g.useHalf(half);
+    if (half) audio = g.cast(audio, OnnxType::Float16);
     std::string x = g.op("Unsqueeze", {audio, g.ints({1})}); // [1,1,N]
     for (int l = 0; l < 7; ++l) {
         const std::string p = "feature_extractor.conv_layers." + std::to_string(l);
@@ -150,12 +150,13 @@ bool ContentVecModel::buildGraph(int samples, int layer, bool finalProj, std::ve
         h = linear(h, "final_proj");
         dim = fp->second.shape[0];
     }
+    if (half) h = g.cast(h, OnnxType::Float);
     g.output(h, "features", OnnxType::Float, {1, F, dim});
     if (!missing.empty()) {
         if (error) *error = "The ContentVec model is missing '" + missing + "'";
         return false;
     }
-    out = g.serialize();
+    out = g.finish();
     return true;
 }
 

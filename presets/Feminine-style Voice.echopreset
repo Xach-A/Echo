@@ -4,7 +4,7 @@
     {
       "bypass": false,
       "params": {
-        "formant": 2.5,
+        "formant": 3,
         "preserve": 1,
         "semitones": 4
       },

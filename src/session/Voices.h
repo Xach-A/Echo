@@ -69,6 +69,12 @@ bool resetVoiceEffects(const std::vector<std::shared_ptr<Effect>>& chain, const 
 // A voice renamed everywhere a session names it: inputs' voices, effects'
 // tags, the voice memory and voice hotkeys.
 void renameVoice(Session& s, const std::string& from, const std::string& to);
+// An older Echo leaves effects it doesn't know out of a session and keeps the
+// voice's name: the voice then shows as on while the speaker's own voice is
+// heard. Puts such an effect back on every input with a voice that has it, in
+// its place, with the voice's remembered settings where they fit its preset
+// (otherwise the preset's). Returns how many it put back.
+int restoreVoiceEffect(Session& s, const std::string& type, const PresetFinder& find);
 // Sets the bypass flags the plan relies on (fading effects off, revived
 // ones on). Call right before publishing plan.chain.
 void applyVoicePlan(const VoicePlan& plan, const std::vector<std::shared_ptr<Effect>>& oldChain);

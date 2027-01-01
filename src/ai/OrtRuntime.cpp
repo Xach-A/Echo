@@ -4,6 +4,7 @@
 #define WIN32_LEAN_AND_MEAN
 #endif
 #include <windows.h>
+#include <d3d12.h>
 #include <dxgi1_6.h>
 
 #include <cstdio>
@@ -125,27 +126,54 @@ bool OrtRuntime::hasGpu() const {
 
 namespace {
 // The graphics card Windows ranks fastest (what DirectML picks with the
-// high-performance preference), e.g. "NVIDIA GeForce RTX 4070", and its own
-// memory in bytes.
+// high-performance preference). Release it after use; null without one.
+IDXGIAdapter1* fastestGpu(DXGI_ADAPTER_DESC1* desc) {
+    IDXGIFactory6* factory = nullptr;
+    if (FAILED(CreateDXGIFactory1(__uuidof(IDXGIFactory6), reinterpret_cast<void**>(&factory)))) return nullptr;
+    IDXGIAdapter1* adapter = nullptr;
+    if (FAILED(factory->EnumAdapterByGpuPreference(0, DXGI_GPU_PREFERENCE_HIGH_PERFORMANCE, __uuidof(IDXGIAdapter1),
+                                                   reinterpret_cast<void**>(&adapter))))
+        adapter = nullptr;
+    factory->Release();
+    if (adapter && (FAILED(adapter->GetDesc1(desc)) || (desc->Flags & DXGI_ADAPTER_FLAG_SOFTWARE))) {
+        adapter->Release();
+        return nullptr;
+    }
+    return adapter;
+}
+
+// Its name, e.g. "NVIDIA GeForce RTX 4070", and its own memory in bytes.
 std::string fastestGpuName(uint64_t* dedicatedMemory = nullptr) {
     if (dedicatedMemory) *dedicatedMemory = 0;
-    IDXGIFactory6* factory = nullptr;
-    if (FAILED(CreateDXGIFactory1(__uuidof(IDXGIFactory6), reinterpret_cast<void**>(&factory)))) return {};
-    std::string name;
-    IDXGIAdapter1* adapter = nullptr;
-    if (SUCCEEDED(factory->EnumAdapterByGpuPreference(0, DXGI_GPU_PREFERENCE_HIGH_PERFORMANCE, __uuidof(IDXGIAdapter1),
-                                                      reinterpret_cast<void**>(&adapter)))) {
-        DXGI_ADAPTER_DESC1 d{};
-        if (SUCCEEDED(adapter->GetDesc1(&d)) && !(d.Flags & DXGI_ADAPTER_FLAG_SOFTWARE)) {
-            name = wideToUtf8(d.Description);
-            if (dedicatedMemory) *dedicatedMemory = d.DedicatedVideoMemory;
-        }
-        adapter->Release();
-    }
-    factory->Release();
-    return name;
+    DXGI_ADAPTER_DESC1 d{};
+    IDXGIAdapter1* adapter = fastestGpu(&d);
+    if (!adapter) return {};
+    adapter->Release();
+    if (dedicatedMemory) *dedicatedMemory = d.DedicatedVideoMemory;
+    return wideToUtf8(d.Description);
 }
 } // namespace
+
+bool OrtRuntime::gpuRunsHalf() const {
+    static const bool native = [] {
+        DXGI_ADAPTER_DESC1 d{};
+        IDXGIAdapter1* adapter = fastestGpu(&d);
+        if (!adapter) return false;
+        bool ok = false;
+        const HMODULE lib = LoadLibraryExW(L"d3d12.dll", nullptr, LOAD_LIBRARY_SEARCH_SYSTEM32);
+        const auto create =
+            lib ? reinterpret_cast<PFN_D3D12_CREATE_DEVICE>(reinterpret_cast<void*>(GetProcAddress(lib, "D3D12CreateDevice"))) : nullptr;
+        ID3D12Device* device = nullptr;
+        if (create && SUCCEEDED(create(adapter, D3D_FEATURE_LEVEL_11_0, __uuidof(ID3D12Device), reinterpret_cast<void**>(&device)))) {
+            D3D12_FEATURE_DATA_D3D12_OPTIONS4 o{};
+            ok = SUCCEEDED(device->CheckFeatureSupport(D3D12_FEATURE_D3D12_OPTIONS4, &o, sizeof(o))) && o.Native16BitShaderOpsSupported;
+            device->Release();
+        }
+        adapter->Release();
+        return ok;
+    }();
+    return native;
+}
 
 bool OrtRuntime::gpuRecommended() const {
     if (!hasGpu()) return false;

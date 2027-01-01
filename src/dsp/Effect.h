@@ -93,6 +93,11 @@ public:
 
     virtual int latencySamples() const { return 0; }
 
+    // The sound is made faster than it is heard (rendering to a file): an
+    // effect that works in a thread of its own then waits for it. Never set
+    // while the audio thread runs.
+    virtual void setOffline(bool /*offline*/) {}
+
     // Reference ("sidechain") input, e.g. the playback signal for echo
     // cancellation. Effects that need it return true; the chain runner then
     // passes the strip's reference source before every process() call. The

@@ -1,9 +1,18 @@
 #include "core/Sources.h"
+#include "core/Simd.h"
 
 #include <cmath>
 #include <cstring>
 
 namespace echo {
+
+namespace {
+// Spare audio an input keeps for packets that arrive late. Windows hands them
+// over up to 3 ms late on an idle PC and 5-6 ms on a busy one, but 8-11 ms at
+// the moment a PC gets busy, before any measurement could have told.
+constexpr double kReserveSeconds = 0.010;
+constexpr double kPlenty = 1e9; // spare audio: nothing to report
+} // namespace
 
 void SourceRuntime::prepare(double engineRate, int maxBlock, double blockSeconds) {
     engineRate_ = engineRate;
@@ -33,146 +42,175 @@ void DeviceCaptureSource::prepare(double engineRate, int maxBlock, double blockS
     const double ratio = devRate / engineRate;
     const int maxIn = static_cast<int>(maxBlock * ratio * 1.02) + 256;
     rs_.prepare(keepCh_, ratio, maxIn, quality_);
+    gap_.prepare(keepCh_, engineRate);
     in_.assign(static_cast<size_t>(maxIn) * devCh_, 0.0f);
     out_.assign(static_cast<size_t>(maxBlock) * keepCh_, 0.0f);
 
-    const double period = ep_ ? std::max(1, ep_->periodFrames()) : 480;
+    period_ = ep_ ? std::max(1, ep_->periodFrames()) : 480;
     const double blockDev = maxBlock * ratio;
-    baseTarget_ = period + blockDev + devRate * 0.003;
-    overflowExtra_ = std::max(4.0 * blockDev, devRate * 0.12);
-    // After a dropout: +1 device period (up to 2 periods); relaxes one
-    // step per 30 minutes without dropouts.
-    margin_.prepare(period, 2.0 * period, 1800.0 / std::max(1e-3, blockSeconds));
+    const double reserve = devRate * kReserveSeconds;
+    baseTarget_ = period_ + blockDev + reserve;
+    untimedTarget_ = period_ + blockDev + devRate * 0.003;
+    trimAt_ = devRate * 0.020 + blockDev;
+    margin_.prepare(reserve, std::max(2.0 * period_, devRate * 0.020), blockSeconds);
     applyTarget();
-    dc_.prepare(ratio, targetFill_, devRate, blockSeconds);
-    primed_ = false;
+    dc_.prepare(1.0, target_, devRate, blockSeconds);
+    primed_ = short_ = false;
+    tightest_ = kPlenty;
 }
 
 void DeviceCaptureSource::applyTarget() {
-    targetFill_ = baseTarget_ + margin_.extra();
-    overflowFill_ = targetFill_ + overflowExtra_;
+    target_ = (timed_ ? baseTarget_ : untimedTarget_) + margin_.extra();
     const double devRate = ep_ ? ep_->sampleRate() : engineRate_;
     marginMs.store(static_cast<float>(margin_.extra() / devRate * 1000.0), std::memory_order_relaxed);
 }
 
 double DeviceCaptureSource::latencySeconds() const {
     if (!ep_) return 0.0;
-    const double devRate = ep_->sampleRate();
-    // With packet timestamps the ring holds targetFill_ .. +1 packet (see pull()).
-    FlowStamp st;
-    const double avgFill = targetFill_ + (ep_->flowStamp(st) ? 0.5 * std::max(1, ep_->periodFrames()) : 0.0);
-    return ep_->deviceLatencySeconds() + avgFill / devRate + rs_.latencyInputFrames() / devRate;
+    // The level counts from the moment a sample was captured, so the packet
+    // that the device latency includes is already part of it.
+    return ep_->deviceLatencySeconds() + (target_ - period_ + rs_.latencyInputFrames()) / ep_->sampleRate();
+}
+
+void DeviceCaptureSource::deliver(int frames) {
+    if (keepCh_ == 1) std::memcpy(channelMut(0), out_.data(), sizeof(float) * static_cast<size_t>(frames));
+    else if (keepCh_ == 2) simd::deinterleave2(out_.data(), channelMut(0), channelMut(1), frames);
+    else
+        for (int c = 0; c < keepCh_; ++c) {
+            float* dst = channelMut(c);
+            for (int f = 0; f < frames; ++f) dst[f] = out_[static_cast<size_t>(f) * keepCh_ + c];
+        }
+    meter.analyze(channel(0), channel(keepCh_ > 1 ? 1 : 0), frames);
 }
 
 void DeviceCaptureSource::pull(int frames) {
     if (!ep_ || ep_->status() != EndpointStatus::Running) {
         zero(frames);
-        primed_ = false;
+        primed_ = short_ = false;
         state.store(static_cast<int>(SourceState::Offline), std::memory_order_relaxed);
         return;
     }
     SpscRing<float>& ring = ep_->ring();
     const bool sparse = ep_->isSparse();
     const double devRate = ep_->sampleRate();
-    size_t fill = ring.readAvailable() / static_cast<size_t>(devCh_);
+    int fill = static_cast<int>(ring.readAvailable() / static_cast<size_t>(devCh_));
     fillMs.store(static_cast<float>(fill / devRate * 1000.0), std::memory_order_relaxed);
 
-    // Drift control works on a sawtooth-free estimate of the buffer level:
-    // the ring level at the device thread's newest packet plus what the
-    // device has captured since (capped at one packet). Without packet
-    // timestamps it falls back to the ring level at block time.
+    // The level as a smooth line: packets arrive in one piece, so add what the
+    // device has captured since the newest one (at most one packet). That is
+    // the age of the oldest waiting sample, free of the packet sawtooth, whose
+    // phase wanders with the clock difference and looks like drift.
     FlowStamp st;
-    const bool stamped = ep_->flowStamp(st) && st.total >= readTotal_;
-    const double period = std::max(1, ep_->periodFrames());
-    const double ahead =
-        stamped ? std::min(static_cast<double>(st.last), std::max(0.0, ep_->flowClockNow() - st.time) * devRate) : 0.0;
-    // The estimate runs 0..1 packet above the ring level. Aiming one packet
-    // above targetFill_ keeps at least targetFill_ in the ring when the
-    // engine reads, whatever the packet/block phase (on average half a
-    // packet more buffering than controlling on the ring level; measured on
-    // real devices this removed most dropouts). `level` = ring level that
-    // puts the estimate on its aim (used when (re)starting).
-    const double ctrlTarget = stamped ? targetFill_ + period : targetFill_;
-    const double level = stamped ? ctrlTarget - ahead : targetFill_;
-
+    const double now = ep_->flowClockNow();
+    const bool stamped = ep_->flowStamp(st);
     if (!primed_) {
-        if (fill >= static_cast<size_t>(level)) {
-            primed_ = true;
-            rs_.reset();
-            dc_.reset();
-            const size_t excess = fill - static_cast<size_t>(level);
-            if (excess > 0) {
-                ring.skip(excess * devCh_);
-                readTotal_ += excess;
-                fill -= excess;
-            }
-        } else {
-            zero(frames);
-            state.store(static_cast<int>(sparse ? SourceState::Idle : SourceState::Priming),
-                        std::memory_order_relaxed);
-            return;
-        }
-    }
-
-    if (fill > static_cast<size_t>(overflowFill_)) {
-        // Backlog (e.g. the engine was descheduled): drop back to the target
-        // instead of letting latency grow.
-        const size_t drop = fill - static_cast<size_t>(level);
-        ring.skip(drop * devCh_);
-        readTotal_ += drop;
-        fill -= drop;
-        overruns.fetch_add(1, std::memory_order_relaxed);
-        dc_.reset();
-    }
-
-    // (The ring level at block time is a sawtooth whose phase wanders with
-    // the clock difference; controlling on it turns phase into false drift.)
-    double ctrlFill = static_cast<double>(fill);
-    if (stamped && st.total >= readTotal_) ctrlFill = static_cast<double>(st.total - readTotal_) + ahead;
-    dc_.setTargetFill(stamped && st.total >= readTotal_ ? ctrlTarget : targetFill_);
-    const double ratio = dc_.update(ctrlFill);
-    int need = rs_.inputNeeded(frames, ratio);
-    const int maxIn = static_cast<int>(in_.size() / devCh_);
-    need = std::min(need, maxIn);
-
-    int got = need;
-    if (static_cast<size_t>(need) > fill) {
-        got = static_cast<int>(fill);
-        if (!sparse) {
-            underruns.fetch_add(1, std::memory_order_relaxed);
-            margin_.onDropout();
-            applyTarget();
-        } else if (stamped && ep_->flowClockNow() - st.time < 0.05) {
-            // A loopback/app capture normally runs dry only when nothing
-            // plays. Packets arrived moments ago, so this is a gap in audio
-            // that is playing: count it and widen the margin like a dropout.
-            gaps.fetch_add(1, std::memory_order_relaxed);
-            margin_.onDropout();
-            applyTarget();
-        }
-        primed_ = false; // re-prime to rebuild the safety margin
-    } else if (margin_.onCleanBlock()) {
+        timed_ = stamped;
+        if (stamped) readTotal_ = st.total - std::min<uint64_t>(st.total, static_cast<uint64_t>(fill));
         applyTarget();
     }
-    if (got > 0) {
-        ring.read(in_.data(), static_cast<size_t>(got) * devCh_);
-        readTotal_ += static_cast<uint64_t>(got);
-        if (keepCh_ != devCh_) {
-            for (int f = 0; f < got; ++f)
-                for (int c = 0; c < keepCh_; ++c)
-                    in_[static_cast<size_t>(f) * keepCh_ + c] = in_[static_cast<size_t>(f) * devCh_ + c];
-        }
-        rs_.push(in_.data(), got);
-    }
-    if (need > got) rs_.pushSilence(need - got);
+    const double ahead =
+        stamped ? std::min(static_cast<double>(st.last), std::max(0.0, now - st.time) * devRate) : 0.0;
+    double level = fill;
+    if (timed_ && stamped && st.total >= readTotal_) level = static_cast<double>(st.total - readTotal_) + ahead;
+    const bool quiet = sparse && stamped && now - st.time > 0.05; // nothing is playing
 
-    const int produced = rs_.pull(out_.data(), frames, ratio);
-    for (int c = 0; c < keepCh_; ++c) {
-        float* dst = channelMut(c);
-        for (int f = 0; f < produced; ++f) dst[f] = out_[static_cast<size_t>(f) * keepCh_ + c];
-        if (produced < frames) std::memset(dst + produced, 0, sizeof(float) * (frames - produced));
+    // The tightest moment before a packet shows how late it was. A loopback or
+    // app capture also runs dry when a sound simply ends; only a packet that
+    // follows shortly after means there was a hole.
+    double spare = kPlenty;
+    if (stamped && st.total != seenTotal_) {
+        if (st.time - seenTime_ < 0.25) {
+            if (sparse && tightest_ < 0.0) gaps.fetch_add(1, std::memory_order_relaxed);
+            // What was lost was not late: more spare audio would not help.
+            spare = tightest_ + static_cast<double>(st.made - seenMade_);
+        }
+        tightest_ = kPlenty;
+        seenTotal_ = st.total;
+        seenTime_ = st.time;
+        seenMade_ = st.made;
+    } else if (!stamped && !sparse) {
+        spare = tightest_;
+        tightest_ = kPlenty;
     }
-    meter.analyze(channel(0), channel(keepCh_ > 1 ? 1 : 0), frames);
+    if (margin_.observe(spare)) applyTarget();
+
+    auto skip = [&](double excess) {
+        const int n = std::min(fill, static_cast<int>(excess));
+        if (n <= 0) return;
+        ring.skip(static_cast<size_t>(n) * devCh_);
+        readTotal_ += static_cast<uint64_t>(n);
+        fill -= n;
+        level -= n;
+    };
+
+    if (!primed_) {
+        if (fill <= 0 || level < target_) {
+            zero(frames);
+            state.store(static_cast<int>(sparse ? SourceState::Idle : SourceState::Priming), std::memory_order_relaxed);
+            return;
+        }
+        primed_ = true;
+        short_ = false;
+        rs_.reset();
+        gap_.reset();
+        gap_.markJump(); // fades in
+        skip(level - target_);
+        dc_.restart();
+    } else if (level > target_ + (resync_ ? 0.0 : trimAt_)) {
+        // Backlog (the engine was held up): drop what is too much instead of
+        // keeping the extra delay.
+        skip(level - target_);
+        overruns.fetch_add(1, std::memory_order_relaxed);
+        gap_.markJump();
+        dc_.restart();
+    }
+
+    resync_ = false;
+
+    dc_.setTargetFill(target_);
+    const double ratio = rs_.nominalRatio() * pace_ * (short_ ? dc_.ratio() : dc_.update(level));
+    const int need = std::min(rs_.inputNeeded(frames, ratio), static_cast<int>(in_.size() / static_cast<size_t>(devCh_)));
+
+    // After a gap, wait until the cushion is back (at once when the packets
+    // were only late) instead of running dry again with the next packet.
+    const bool resume = !short_ || (fill >= need && (quiet || level >= target_ - 0.2 * period_));
+    int made = 0;
+    if (resume) {
+        const int got = std::min(need, fill);
+        if (got > 0) {
+            ring.read(in_.data(), static_cast<size_t>(got) * devCh_);
+            readTotal_ += static_cast<uint64_t>(got);
+            if (keepCh_ != devCh_) {
+                for (int f = 0; f < got; ++f)
+                    for (int c = 0; c < keepCh_; ++c)
+                        in_[static_cast<size_t>(f) * keepCh_ + c] = in_[static_cast<size_t>(f) * devCh_ + c];
+            }
+            rs_.push(in_.data(), got);
+        }
+        if (short_) { // finish the repeated period first, so the sound continues in step
+            made = std::min(gap_.alignFrames(), frames);
+            gap_.fill(out_.data(), made);
+            short_ = false;
+            dc_.restart();
+        }
+        const int real = rs_.pull(out_.data() + static_cast<size_t>(made) * keepCh_, frames - made, ratio);
+        gap_.pass(out_.data() + static_cast<size_t>(made) * keepCh_, real);
+        made += real;
+        tightest_ = std::min(tightest_, static_cast<double>(fill - need));
+    }
+    if (made < frames) {
+        if (!short_) {
+            short_ = true;
+            shortFrames_ = 0;
+            if (!sparse) underruns.fetch_add(1, std::memory_order_relaxed);
+        }
+        gap_.fill(out_.data() + static_cast<size_t>(made) * keepCh_, frames - made);
+        shortFrames_ += frames - made;
+        tightest_ = std::min(tightest_, -shortFrames_ * rs_.nominalRatio());
+        // The continuation has faded out: start afresh when audio returns.
+        if (shortFrames_ > engineRate_ * 0.06) primed_ = false;
+    }
+    deliver(frames);
     driftPpm.store(static_cast<float>(dc_.correctionPpm()), std::memory_order_relaxed);
     state.store(static_cast<int>(SourceState::Running), std::memory_order_relaxed);
 }

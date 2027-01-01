@@ -29,11 +29,11 @@ anywhere automatically).
 
 ## Crackles, dropouts, robotic glitches
 
-Echo adds a little buffering to a device after it drops out (shown as the
-device's extra margin in Diagnostics) and removes it again after 30 minutes
-without problems, so an occasional single click at the start is expected on
-some USB/virtual devices; repeated clicks are not.
-
+Echo covers gaps of a few milliseconds by continuing the sound, and gives a
+device a little more buffering when it runs dry or comes close to it (shown as
+its extra margin in Diagnostics). After ten minutes without problems the extra
+goes again. So a dropout counted now and then is usually not heard; many of
+them are.
 
 * Raise the buffer size (Settings > Audio engine > 1024) and press Apply.
 * Turn off "Low-latency shared mode", and exclusive mode on headphones and
@@ -117,7 +117,35 @@ there also mutes Echo's capture.
 * "Could not initialise Direct3D 11": update the graphics driver; Echo falls
   back to software rendering (WARP) when hardware fails.
 
-## AI voice
+## Girl voice
+
+* **Only the quick voice is heard**: the panel on the Voices screen says why. The
+  realistic one needs its download and a graphics card with some power to spare.
+  "Too busy or too slow" while a game runs: limit the game's frame rate or lower
+  its graphics settings, and keep the game in front; the voice comes back by itself.
+  "Your graphics card stopped answering": Echo has tried three times by then. Click
+  **Try again**; if it keeps coming, update the card's driver. "Too little free
+  memory": close a game or another program, then **Try again**.
+* **You're heard late**: the realistic voice needs to hear a little of what follows,
+  so it comes about half a second later, and more while a game uses the graphics
+  card. **Quick** is heard almost at once.
+* **Does it have to learn your voice first?** Not the realistic one: it is ready from
+  the first word, and keeps nothing of your voice. It only follows how loud you speak.
+  The quick one learns how you speak within a few seconds, and remembers it.
+* **It's hard to talk**: you hear yourself late, too. Switch **Hear myself** off
+  (Home) once you know how you sound.
+* **It says something else, or mumbles**: speak clearly and closer to the
+  microphone, and keep music and other people out of it. In a noisy place it gets
+  more words right with **Noise removal** off (then it sounds a little less clean).
+* **Not convincing**: the voice changes, not the way you speak. Speak a little
+  livelier.
+* **Singing is out of tune**: the Girl Voice doesn't stay on your tune. Pick
+  **Feminine-style Voice** for songs, on its own or together with Studio Singer.
+* **Quick: too high, too low or too small**: it adapts to one speaker and
+  microphone. If either is new, click **Learn my voice again** and talk for a few
+  seconds. **Pitch** and **Tone** set the rest.
+
+## AI voice (RVC)
 
 * "ONNX Runtime is not installed": see `AI_VOICE.md`.
 * "Model does not match its manifest": the input/output names in `model.json`

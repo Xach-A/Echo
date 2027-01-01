@@ -12,7 +12,9 @@
 
 #include "audio/WinUtil.h"
 #include "core/Common.h"
+#include "core/CaptureFeed.h"
 #include "core/Endpoint.h"
+#include "core/RenderFeed.h"
 
 namespace echo::win {
 
@@ -55,7 +57,7 @@ public:
     const DeviceFormat& format() const { return format_; }
     const StreamOptions& options() const { return opt_; }
     std::string lastError() const override;
-    bool flowStamp(FlowStamp& out) const override { return flow_.read(out); }
+    bool flowStamp(FlowStamp& out) const override { return feed_.flowStamp(out); }
     double flowClockNow() const override { return monotonicSeconds(); }
     // Milliseconds since the last packet arrived (diagnostics).
     double msSinceLastPacket() const;
@@ -82,8 +84,7 @@ private:
     HANDLE stopEvent_ = nullptr;
     HANDLE readyEvent_ = nullptr;
     std::thread thread_;
-    FlowStampCell flow_;
-    uint64_t flowTotal_ = 0; // device thread only
+    CaptureFeed feed_;
     std::atomic<int> status_{static_cast<int>(EndpointStatus::Starting)};
     std::atomic<int64_t> lastPacketTick_{0};
     std::atomic<bool> sawNonSilence_{false};
@@ -110,7 +111,7 @@ public:
     const DeviceFormat& format() const { return format_; }
     const StreamOptions& options() const { return opt_; }
     std::string lastError() const override;
-    bool flowStamp(FlowStamp& out) const override { return flow_.read(out); }
+    RenderFeed* feed() override { return &feed_; }
     double flowClockNow() const override { return monotonicSeconds(); }
 
 private:
@@ -133,8 +134,7 @@ private:
     HANDLE stopEvent_ = nullptr;
     HANDLE readyEvent_ = nullptr;
     std::thread thread_;
-    FlowStampCell flow_;
-    uint64_t flowTotal_ = 0; // device thread only
+    RenderFeed feed_;
     std::atomic<int> status_{static_cast<int>(EndpointStatus::Starting)};
     std::atomic<WakeTarget*> wake_{nullptr};
     std::atomic<bool> exclusiveNow_{false};

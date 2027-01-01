@@ -11,6 +11,8 @@
 //   echo_bench mixer           routing/mixing overhead, no effects
 //   echo_bench voice           one microphone with a full voice chain
 //   echo_bench heavy           8 microphones with voice chains + 4 apps + 4 buses
+//   echo_bench live            everyday setups at the real pace, sleeping between
+//                              blocks (cold caches, as in the running app)
 //   echo_bench ... --seconds N audio seconds per measurement (default 20)
 #include <windows.h>
 #include <avrt.h>
@@ -24,6 +26,7 @@
 #include <string>
 #include <vector>
 
+#include "ai/GirlVoiceEffect.h"
 #include "core/Engine.h"
 #include "core/Text.h"
 #include "dsp/EffectRegistry.h"
@@ -185,6 +188,53 @@ struct Rig {
     struct Result {
         double avgUs = 0, p50Us = 0, p99Us = 0, maxUs = 0, blockUs = 0;
     };
+    // At the pace of a real stream: a timer wakes the thread for every block.
+    // Also measures the thread's whole CPU time (wake-ups included).
+    Result runLive(double seconds, double* threadPercent) {
+        HANDLE timer = CreateWaitableTimerExW(nullptr, nullptr, 0x2 /* high resolution */, TIMER_ALL_ACCESS);
+        const int warm = 100, count = std::max(200, static_cast<int>(seconds * sr / block));
+        std::vector<double> t;
+        t.reserve(count);
+        LARGE_INTEGER f, start, a, b;
+        QueryPerformanceFrequency(&f);
+        QueryPerformanceCounter(&start);
+        ULONG64 cycles0 = 0, cycles1 = 0;
+        LARGE_INTEGER q0{};
+        for (int i = 0; i < warm + count; ++i) {
+            QueryPerformanceCounter(&a);
+            const double wait = double(i) * block / sr - double(a.QuadPart - start.QuadPart) / double(f.QuadPart);
+            if (wait > 0) {
+                LARGE_INTEGER due;
+                due.QuadPart = -static_cast<LONGLONG>(wait * 1e7) - 1;
+                SetWaitableTimer(timer, &due, 0, nullptr, nullptr, FALSE);
+                WaitForSingleObject(timer, 100);
+            }
+            for (auto& c : caps) c->produce(double(block) * c->sampleRate() / sr);
+            QueryPerformanceCounter(&a);
+            if (i == warm) {
+                QueryThreadCycleTime(GetCurrentThread(), &cycles0);
+                q0 = a;
+            }
+            engine.processBlock();
+            QueryPerformanceCounter(&b);
+            for (auto& r : rens) r->consume(double(block) * r->sampleRate() / sr);
+            if (i >= warm) t.push_back(double(b.QuadPart - a.QuadPart) * 1e6 / double(f.QuadPart));
+        }
+        QueryThreadCycleTime(GetCurrentThread(), &cycles1);
+        CloseHandle(timer);
+        if (threadPercent)
+            *threadPercent = double(cycles1 - cycles0) / (double(b.QuadPart - q0.QuadPart) / double(f.QuadPart)) / 1e7; // % of 1 GHz
+        Result res;
+        res.blockUs = 1e6 * block / sr;
+        double sum = 0;
+        for (double v : t) sum += v;
+        res.avgUs = sum / t.size();
+        std::sort(t.begin(), t.end());
+        res.p50Us = t[t.size() / 2];
+        res.p99Us = t[std::min(t.size() - 1, t.size() * 99 / 100)];
+        res.maxUs = t.back();
+        return res;
+    }
     Result run(double seconds) {
         const int warm = std::max(50, static_cast<int>(0.5 * sr / block));
         const int count = std::max(200, static_cast<int>(seconds * sr / block));
@@ -329,10 +379,47 @@ void benchHeavy() {
     }
 }
 
+void benchLive() {
+    printHeader("everyday setups at the real pace: microphone + app audio, headphones + virtual mic, 48000 Hz");
+    std::printf("(MHz: CPU cycles used per second, wake-ups included)\n");
+    const struct {
+        const char* name;
+        std::vector<const char*> presets;
+        int block;
+    } cases[] = {
+        {"no voice effect, 256 frames", {}, 256},
+        {"Gaming Voice, 256 frames", {"Gaming Voice"}, 256},
+        {"Gaming Voice, 480 frames", {"Gaming Voice"}, 480},
+        {"Streaming Voice + Deep Voice, 256 frames", {"Streaming Voice", "Deep Voice"}, 256},
+        {"Feminine-style Voice, 256 frames", {"Feminine-style Voice"}, 256},
+        {"Girl Voice, 256 frames", {"Girl Voice"}, 256},
+    };
+    for (const auto& c : cases) {
+        Rig rig(48000, c.block);
+        const int mic = rig.addCapture(1, 48000), app = rig.addCapture(2, 48000);
+        std::vector<std::shared_ptr<Effect>> chain;
+        for (const char* p : c.presets)
+            for (auto& e : presetChain(p)) chain.push_back(e);
+        StripRuntime* s = rig.addStrip(mic, chain);
+        s->sends[1].enabled = true;
+        StripRuntime* a = rig.addStrip(app, {});
+        a->chanCount = 2;
+        a->sends[0].enabled = true;
+        rig.addBus(rig.addRender(48000));
+        rig.addBus(rig.addRender(48000));
+        rig.publish();
+        double mhz = 0;
+        const Rig::Result r = rig.runLive(g_seconds, &mhz);
+        printRow(c.name, r);
+        std::printf("%-44s %8.0f MHz\n", "", mhz * 10.0);
+    }
+}
+
 } // namespace
 
 int wmain(int argc, wchar_t** argv) {
     SetConsoleOutputCP(CP_UTF8);
+    const ai::GirlVoiceThreads endsLast;
     enableFlushDenormals();
     DWORD task = 0;
     HANDLE mm = AvSetMmThreadCharacteristicsW(L"Pro Audio", &task);
@@ -349,6 +436,7 @@ int wmain(int argc, wchar_t** argv) {
     if (want("voice")) benchVoice();
     if (want("heavy")) benchHeavy();
     if (want("effects")) benchEffects();
+    if (want("live")) benchLive();
     if (mm) AvRevertMmThreadCharacteristics(mm);
     return 0;
 }

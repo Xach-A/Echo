@@ -38,11 +38,12 @@ private:
     int dqHead_ = 0, dqTail_ = 0, dqCap_ = 0;
     int sampleIndex_ = 0;
 
-    float env_ = 1.0f;
+    float drop_ = 0.0f; // 1 - gain (near 1 a float is too coarse to follow the release)
     std::vector<float> box_;
     int boxPos_ = 0;
     double boxSum_ = 0.0;
     int boxRefresh_ = 0;
+    int calm_ = 0; // samples since the limiter last had anything to do
     float grDb_ = 0.0f;
 };
 

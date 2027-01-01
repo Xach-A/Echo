@@ -2,6 +2,8 @@
 
 #include <cstring>
 
+#include "core/BlockClock.h"
+
 #ifndef WIN32_LEAN_AND_MEAN
 #define WIN32_LEAN_AND_MEAN
 #endif
@@ -10,6 +12,7 @@
 #endif
 #include <windows.h>
 #include <avrt.h>
+#include <timeapi.h>
 
 #ifndef CREATE_WAITABLE_TIMER_HIGH_RESOLUTION
 #define CREATE_WAITABLE_TIMER_HIGH_RESOLUTION 0x00000002
@@ -21,6 +24,7 @@ struct Engine::Impl : WakeTarget {
     HANDLE wakeEvent = nullptr;
     HANDLE stopEvent = nullptr;
     HANDLE timer = nullptr;
+    bool coarseTimer = false; // no high-resolution timers (before Windows 10 1803)
     LARGE_INTEGER qpcFreq{};
     void wake() override { SetEvent(wakeEvent); }
 };
@@ -30,7 +34,10 @@ Engine::Engine() : impl_(std::make_unique<Impl>()) {
     impl_->stopEvent = CreateEventW(nullptr, TRUE, FALSE, nullptr);
     impl_->timer = CreateWaitableTimerExW(nullptr, nullptr, CREATE_WAITABLE_TIMER_HIGH_RESOLUTION,
                                           TIMER_ALL_ACCESS);
-    if (!impl_->timer) impl_->timer = CreateWaitableTimerW(nullptr, FALSE, nullptr);
+    if (!impl_->timer) {
+        impl_->timer = CreateWaitableTimerW(nullptr, FALSE, nullptr);
+        impl_->coarseTimer = true;
+    }
     QueryPerformanceFrequency(&impl_->qpcFreq);
 
     busBuf_.assign(static_cast<size_t>(kMaxBuses) * 2 * kMaxBlockSize, 0.0f);
@@ -111,7 +118,11 @@ void Engine::processBlockImpl(GraphSnapshot* g, int n) {
     QueryPerformanceCounter(&t0);
     if (g) {
         try {
-            for (int s = 0; s < g->numSources; ++s) g->sources[s]->pull(n);
+            for (int s = 0; s < g->numSources; ++s) {
+                if (resync_) g->sources[s]->resync();
+                g->sources[s]->setPace(pace_);
+                g->sources[s]->pull(n);
+            }
 
             const bool talkOpen = micGate_.load(std::memory_order_relaxed);
             bool anySolo = false;
@@ -174,11 +185,17 @@ void Engine::processBlockImpl(GraphSnapshot* g, int n) {
                     ts.tap->droppedFrames.fetch_add(n - w / 2, std::memory_order_relaxed);
             }
 
-            for (int k = 0; k < g->numSinks; ++k) g->sinks[k]->push(n);
+            for (int k = 0; k < g->numSinks; ++k) {
+                if (resync_) g->sinks[k]->resync();
+                g->sinks[k]->setPace(pace_);
+                g->sinks[k]->push(n);
+            }
+            followMaster(g->masterSink >= 0 && g->masterSink < g->numSinks ? g->sinks[g->masterSink] : nullptr);
         } catch (...) {
             stats_.exceptions.fetch_add(1, std::memory_order_relaxed);
         }
     }
+    resync_ = false;
     QueryPerformanceCounter(&t1);
     const double dt = static_cast<double>(t1.QuadPart - t0.QuadPart) /
                       static_cast<double>(impl_->qpcFreq.QuadPart);
@@ -191,6 +208,18 @@ void Engine::processBlockImpl(GraphSnapshot* g, int n) {
     framesProcessed_.fetch_add(static_cast<uint64_t>(n), std::memory_order_relaxed);
 }
 
+// Takes the pace of the next block from the clock device. While that device is
+// gone or stuck, the engine carries on at the last known pace.
+void Engine::followMaster(const SinkRuntime* master) {
+    const bool usable = master && master->clockUsable();
+    const bool stalled = usable && master->clockStalled();
+    if (stalled && !stalled_) stats_.deviceStalls.fetch_add(1, std::memory_order_relaxed);
+    stalled_ = stalled;
+    if (usable) pace_ = master->clockRatio();
+    if (running())
+        stats_.clockMode.store(static_cast<int>(usable ? ClockMode::Device : ClockMode::Timer), std::memory_order_relaxed);
+}
+
 void Engine::threadMain() {
     enableFlushDenormals();
     DWORD taskIndex = 0;
@@ -198,71 +227,30 @@ void Engine::threadMain() {
     if (mmcss) AvSetMmThreadPriority(mmcss, AVRT_PRIORITY_HIGH);
     else SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_TIME_CRITICAL);
 
-    const double blockSec = blockSeconds();
-    const double qpf = static_cast<double>(impl_->qpcFreq.QuadPart);
-    ClockMode mode = ClockMode::Stopped;
-    LONGLONG timerBase = 0;
-    uint64_t timerBlocks = 0;
-
-    auto masterOf = [](GraphSnapshot* g) -> SinkRuntime* {
-        return (g && g->masterSink >= 0 && g->masterSink < g->numSinks) ? g->sinks[g->masterSink]
-                                                                         : nullptr;
-    };
-
+    if (impl_->coarseTimer) timeBeginPeriod(1);
+    BlockClock clock;
+    clock.start(blockSeconds(), monotonicSeconds());
+    HANDLE hs[3] = {impl_->stopEvent, impl_->timer, impl_->wakeEvent};
     while (!stopRequested_.load(std::memory_order_acquire)) {
-        SinkRuntime* master = masterOf(current_.load(std::memory_order_acquire));
-        if (master && master->clockUsable()) {
-            if (mode != ClockMode::Device) {
-                mode = ClockMode::Device;
-                stats_.clockMode.store(static_cast<int>(mode));
-                // Kick-start: fill the master's cushion immediately.
-                SetEvent(impl_->wakeEvent);
-            }
-            HANDLE hs[2] = {impl_->stopEvent, impl_->wakeEvent};
-            const DWORD timeoutMs = static_cast<DWORD>(std::max(30.0, blockSec * 4000.0));
-            const DWORD r = WaitForMultipleObjects(2, hs, FALSE, timeoutMs);
-            if (r == WAIT_OBJECT_0) break;
-            if (r == WAIT_TIMEOUT) {
-                // Device stopped pulling (unplugged, sleeping). Keep the rest
-                // of the graph alive; the controller will notice the loss.
-                stats_.deviceStalls.fetch_add(1, std::memory_order_relaxed);
-                processBlock();
-                continue;
-            }
-            for (int guard = 0; guard < 32; ++guard) {
-                SinkRuntime* m = masterOf(current_.load(std::memory_order_acquire));
-                if (!m || !m->clockUsable() || !m->clockNeedsData()) break;
-                processBlock();
-            }
-        } else {
-            LARGE_INTEGER now;
-            QueryPerformanceCounter(&now);
-            if (mode != ClockMode::Timer) {
-                mode = ClockMode::Timer;
-                stats_.clockMode.store(static_cast<int>(mode));
-                timerBase = now.QuadPart;
-                timerBlocks = 0;
-            }
-            const double elapsed = static_cast<double>(now.QuadPart - timerBase) / qpf;
-            const double due = elapsed / blockSec;
-            if (static_cast<double>(timerBlocks) + 8.0 < due) {
-                const uint64_t target = static_cast<uint64_t>(due);
-                stats_.lateBlocks.fetch_add(target - timerBlocks, std::memory_order_relaxed);
-                timerBlocks = target;
-            }
-            if (static_cast<double>(timerBlocks) <= due) {
-                processBlock();
-                ++timerBlocks;
-                continue;
-            }
-            const double waitSec = static_cast<double>(timerBlocks) * blockSec - elapsed;
+        const double now = monotonicSeconds();
+        const double wait = clock.wait(now);
+        if (wait > 0.0) {
+            // An output that is running low wakes us too, in case the timer is
+            // late.
             LARGE_INTEGER due100ns;
-            due100ns.QuadPart = -static_cast<LONGLONG>(std::max(0.0, waitSec) * 1e7);
+            due100ns.QuadPart = -std::max<LONGLONG>(1, static_cast<LONGLONG>(wait * 1e7));
             SetWaitableTimer(impl_->timer, &due100ns, 0, nullptr, nullptr, FALSE);
-            HANDLE hs[3] = {impl_->stopEvent, impl_->timer, impl_->wakeEvent};
-            if (WaitForMultipleObjects(3, hs, FALSE, 100) == WAIT_OBJECT_0) break;
+            if (WaitForMultipleObjects(3, hs, FALSE, 200) == WAIT_OBJECT_0) break;
+            continue;
         }
+        if (const int skipped = clock.skipMissed(now)) {
+            stats_.lateBlocks.fetch_add(static_cast<uint64_t>(skipped), std::memory_order_relaxed);
+            resync_ = true;
+        }
+        processBlock();
+        clock.advance(pace_);
     }
+    if (impl_->coarseTimer) timeEndPeriod(1);
     if (mmcss) AvRevertMmThreadCharacteristics(mmcss);
     stats_.clockMode.store(static_cast<int>(ClockMode::Stopped));
 }

@@ -108,6 +108,8 @@ build/release/bin/echo_hwtest.exe dml-probe   # which ONNX operators the graphic
 build/release/bin/echo_hwtest.exe voices      # the voices Echo finds in its voices folder, and their files
 build/release/bin/echo_hwtest.exe update-check 0.0.9 <folder>   # as version 0.0.9: find the newest release, download and check its installer
 build/release/bin/echo_hwtest.exe rvc-convert <voice folder> in.wav out.wav 0 50 1 1   # the same on the graphics card
+build/release/bin/echo_hwtest.exe preset-render "Deep Voice" in.wav out.wav   # a voice preset on a recording
+build/release/bin/echo_hwtest.exe fx-render autotune in.wav out.wav speed=18   # one effect with any settings
 build/release/bin/echo_hwtest.exe perf          # UI-thread device work timing
 ```
 
@@ -115,15 +117,19 @@ UI smoke test (renders every page into PNGs using a throwaway profile):
 
 ```powershell
 build/release/bin/Echo.exe --ui-snapshots=C:\temp\echo-shots
+build/release/bin/Echo.exe --ui-snapshots=C:\temp\echo-shots --only=home,voices   # only these
 ```
 
 ### Benchmark
 
-`build/release/bin/echo_bench.exe [mixer|voice|heavy|effects] [--seconds N]`
+`build/release/bin/echo_bench.exe [mixer|voice|heavy|effects|live] [--seconds N]`
 runs the real engine offline with in-memory devices (including rate
 conversion) and reports per-block processing time (average, p50, p99, max)
 for routing-only, single-voice, heavy multi-input and per-effect scenarios
 at 44.1/48 kHz and block sizes 64–1024. Synthetic CPU numbers, not latency.
+`live` runs one microphone at the pace of real audio instead (a processor that
+mostly sleeps is slower per block than one that never stops) and also reports
+the processor time used per second.
 
 ### Sanitizers
 

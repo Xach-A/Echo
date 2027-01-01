@@ -34,6 +34,12 @@ public:
     // make the pitch jump an octave; a real leap up still wins, since a dip
     // at two to four times a strong dip is taken for that dip's multiple.
     void setPrior(float periodSamples) { prior_ = periodSamples; }
+    // Whose voice it is: the period in the middle of their speech, 0 = not
+    // known. More than half an octave from it costs 0.2 per octave, which
+    // keeps the start of a word from being taken an octave too high. What is
+    // more than 1.2 octaves above it has to be clearer to count at all: an "s"
+    // with a whistle in it can seem to have a very high pitch.
+    void setUsual(float periodSamples) { usual_ = periodSamples; }
 
     // Feed full-rate audio continuously.
     void push(const float* x, int n);
@@ -51,13 +57,14 @@ private:
     double sr_ = 48000.0, fsd_ = 12000.0, minHz_ = 60.0, maxHz_ = 1000.0;
     int dec_ = 4, decPhase_ = 0;
     int tauMin_ = 12, tauMax_ = 200, win_ = 300;
-    float threshold_ = 0.15f, silenceDb_ = -55.0f, prior_ = 0.0f;
+    float threshold_ = 0.15f, silenceDb_ = -55.0f, prior_ = 0.0f, usual_ = 0.0f;
     Biquad aa_[2];
     std::vector<float> decBuf_;   // circular, decimated
     int decPos_ = 0;
     std::vector<float> fullBuf_;  // circular, full rate
     int fullPos_ = 0;
     std::vector<float> frame_, diff_, cmnd_;
+    std::vector<float> even_, odd_; // full rate, newest first, every other sample
 };
 
 } // namespace echo

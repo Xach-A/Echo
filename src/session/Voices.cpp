@@ -35,7 +35,8 @@ bool isCleanupEffect(const Effect& e) {
 }
 
 int voiceStage(const json& presetChain) {
-    static const std::set<std::string> pitchTypes = {"pitch", "pitch_lite", "autotune", "octaver", "harmonizer", "ai_voice"};
+    static const std::set<std::string> pitchTypes = {"pitch", "pitch_lite", "autotune", "octaver", "harmonizer", "ai_voice",
+                                                     "girl_voice"};
     static const std::set<std::string> spaceTypes = {"reverb", "delay"};
     static const std::set<std::string> neutralTypes = {"eq", "filter", "gain", "stereo", "compressor", "limiter", "chorus",
                                                        "flanger", "phaser", "doubler", "gate", "expander", "agc", "deesser"};
@@ -234,6 +235,38 @@ void renameVoice(Session& s, const std::string& from, const std::string& to) {
     for (auto& vk : s.hotkeys.voiceKeys)
         for (auto& v : vk.voices)
             if (v == from) v = to;
+}
+
+int restoreVoiceEffect(Session& s, const std::string& type, const PresetFinder& find) {
+    int restored = 0;
+    for (auto& st : s.strips)
+        for (const auto& v : st.voices) {
+            const ChainPreset* p = find(v);
+            if (!p) continue;
+            const auto want = presetVoiceEffects(p->chain);
+            const auto it = std::find_if(want.begin(), want.end(), [&](const json* fx) { return fx->value("type", "") == type; });
+            const auto isIt = [&](const std::shared_ptr<Effect>& e) { return e->voice == v && e->typeId() == type; };
+            if (it == want.end() || std::any_of(st.chain.begin(), st.chain.end(), isIt)) continue;
+            size_t before = static_cast<size_t>(it - want.begin()); // the voice's effects in front of it
+            json fx = **it;
+            if (auto m = s.voiceSettings.find(v); m != s.voiceSettings.end())
+                if (const json own = json::parse(m->second, nullptr, false); fitsPreset(own, p->chain)) fx = own[before];
+            auto e = effectFromJson(fx, nullptr);
+            if (!e) continue;
+            e->voice = v;
+            size_t pos = 0;
+            for (size_t i = 0; i < st.chain.size(); ++i) {
+                if (isCleanupEffect(*st.chain[i])) {
+                    pos = i + 1; // never in front of the input's cleanup
+                } else if (st.chain[i]->voice == v) {
+                    pos = before ? i + 1 : i;
+                    if (before-- == 0) break;
+                }
+            }
+            st.chain.insert(st.chain.begin() + static_cast<long>(pos), std::move(e));
+            ++restored;
+        }
+    return restored;
 }
 
 void applyVoicePlan(const VoicePlan& plan, const std::vector<std::shared_ptr<Effect>>& /*oldChain*/) {

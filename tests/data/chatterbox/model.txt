@@ -1,0 +1,542 @@
+tokenizer.encoder.conv1.weight|64 128 3|0|0.0625
+tokenizer.encoder.conv1.bias|64|0|0.25
+tokenizer.encoder.conv2.weight|64 64 3|0|0.125
+tokenizer.encoder.conv2.bias|64|0|0.25
+tokenizer.encoder.blocks.0.attn.query.weight|64 64|0|0.25
+tokenizer.encoder.blocks.0.attn.query.bias|64|0|0.25
+tokenizer.encoder.blocks.0.attn.value.weight|64 64|0|0.25
+tokenizer.encoder.blocks.0.attn.value.bias|64|0|0.25
+tokenizer.encoder.blocks.0.attn.out.weight|64 64|0|0.25
+tokenizer.encoder.blocks.0.attn.out.bias|64|0|0.25
+tokenizer.encoder.blocks.0.attn.key.weight|64 64|0|0.25
+tokenizer.encoder.blocks.0.attn.fsmn_block.weight|64 1 31|0|0.25
+tokenizer.encoder.blocks.0.attn_ln.weight|64|1|0.5
+tokenizer.encoder.blocks.0.attn_ln.bias|64|0|0.25
+tokenizer.encoder.blocks.0.mlp.0.weight|256 64|0|0.25
+tokenizer.encoder.blocks.0.mlp.0.bias|256|0|0.25
+tokenizer.encoder.blocks.0.mlp.2.weight|64 256|0|0.125
+tokenizer.encoder.blocks.0.mlp.2.bias|64|0|0.25
+tokenizer.encoder.blocks.0.mlp_ln.weight|64|1|0.5
+tokenizer.encoder.blocks.0.mlp_ln.bias|64|0|0.25
+tokenizer.encoder.blocks.1.attn.query.weight|64 64|0|0.25
+tokenizer.encoder.blocks.1.attn.query.bias|64|0|0.25
+tokenizer.encoder.blocks.1.attn.value.weight|64 64|0|0.25
+tokenizer.encoder.blocks.1.attn.value.bias|64|0|0.25
+tokenizer.encoder.blocks.1.attn.out.weight|64 64|0|0.25
+tokenizer.encoder.blocks.1.attn.out.bias|64|0|0.25
+tokenizer.encoder.blocks.1.attn.key.weight|64 64|0|0.25
+tokenizer.encoder.blocks.1.attn.fsmn_block.weight|64 1 31|0|0.25
+tokenizer.encoder.blocks.1.attn_ln.weight|64|1|0.5
+tokenizer.encoder.blocks.1.attn_ln.bias|64|0|0.25
+tokenizer.encoder.blocks.1.mlp.0.weight|256 64|0|0.25
+tokenizer.encoder.blocks.1.mlp.0.bias|256|0|0.25
+tokenizer.encoder.blocks.1.mlp.2.weight|64 256|0|0.125
+tokenizer.encoder.blocks.1.mlp.2.bias|64|0|0.25
+tokenizer.encoder.blocks.1.mlp_ln.weight|64|1|0.5
+tokenizer.encoder.blocks.1.mlp_ln.bias|64|0|0.25
+tokenizer.quantizer._codebook.project_down.weight|3 64|0|1
+tokenizer.quantizer._codebook.project_down.bias|3|0|0.25
+flow.input_embedding.weight|27 64|0|1
+flow.spk_embed_affine_layer.weight|80 16|0|0.5
+flow.spk_embed_affine_layer.bias|80|0|0.25
+flow.encoder.embed.out.0.weight|64 64|0|0.25
+flow.encoder.embed.out.0.bias|64|0|0.25
+flow.encoder.embed.out.1.weight|64|1|0.5
+flow.encoder.embed.out.1.bias|64|0|0.25
+flow.encoder.after_norm.weight|64|1|0.5
+flow.encoder.after_norm.bias|64|0|0.25
+flow.encoder.pre_lookahead_layer.conv1.weight|64 64 4|0|0.125
+flow.encoder.pre_lookahead_layer.conv1.bias|64|0|0.25
+flow.encoder.pre_lookahead_layer.conv2.weight|64 64 3|0|0.125
+flow.encoder.pre_lookahead_layer.conv2.bias|64|0|0.25
+flow.encoder.encoders.0.self_attn.pos_bias_u|1 64|0|0.25
+flow.encoder.encoders.0.self_attn.pos_bias_v|1 64|0|0.25
+flow.encoder.encoders.0.self_attn.linear_q.weight|64 64|0|0.25
+flow.encoder.encoders.0.self_attn.linear_q.bias|64|0|0.25
+flow.encoder.encoders.0.self_attn.linear_k.weight|64 64|0|0.25
+flow.encoder.encoders.0.self_attn.linear_k.bias|64|0|0.25
+flow.encoder.encoders.0.self_attn.linear_v.weight|64 64|0|0.25
+flow.encoder.encoders.0.self_attn.linear_v.bias|64|0|0.25
+flow.encoder.encoders.0.self_attn.linear_out.weight|64 64|0|0.25
+flow.encoder.encoders.0.self_attn.linear_out.bias|64|0|0.25
+flow.encoder.encoders.0.self_attn.linear_pos.weight|64 64|0|0.25
+flow.encoder.encoders.0.feed_forward.w_1.weight|96 64|0|0.25
+flow.encoder.encoders.0.feed_forward.w_1.bias|96|0|0.25
+flow.encoder.encoders.0.feed_forward.w_2.weight|64 96|0|0.125
+flow.encoder.encoders.0.feed_forward.w_2.bias|64|0|0.25
+flow.encoder.encoders.0.norm_ff.weight|64|1|0.5
+flow.encoder.encoders.0.norm_ff.bias|64|0|0.25
+flow.encoder.encoders.0.norm_mha.weight|64|1|0.5
+flow.encoder.encoders.0.norm_mha.bias|64|0|0.25
+flow.encoder.encoders.1.self_attn.pos_bias_u|1 64|0|0.25
+flow.encoder.encoders.1.self_attn.pos_bias_v|1 64|0|0.25
+flow.encoder.encoders.1.self_attn.linear_q.weight|64 64|0|0.25
+flow.encoder.encoders.1.self_attn.linear_q.bias|64|0|0.25
+flow.encoder.encoders.1.self_attn.linear_k.weight|64 64|0|0.25
+flow.encoder.encoders.1.self_attn.linear_k.bias|64|0|0.25
+flow.encoder.encoders.1.self_attn.linear_v.weight|64 64|0|0.25
+flow.encoder.encoders.1.self_attn.linear_v.bias|64|0|0.25
+flow.encoder.encoders.1.self_attn.linear_out.weight|64 64|0|0.25
+flow.encoder.encoders.1.self_attn.linear_out.bias|64|0|0.25
+flow.encoder.encoders.1.self_attn.linear_pos.weight|64 64|0|0.25
+flow.encoder.encoders.1.feed_forward.w_1.weight|96 64|0|0.25
+flow.encoder.encoders.1.feed_forward.w_1.bias|96|0|0.25
+flow.encoder.encoders.1.feed_forward.w_2.weight|64 96|0|0.125
+flow.encoder.encoders.1.feed_forward.w_2.bias|64|0|0.25
+flow.encoder.encoders.1.norm_ff.weight|64|1|0.5
+flow.encoder.encoders.1.norm_ff.bias|64|0|0.25
+flow.encoder.encoders.1.norm_mha.weight|64|1|0.5
+flow.encoder.encoders.1.norm_mha.bias|64|0|0.25
+flow.encoder.up_layer.conv.weight|64 64 5|0|0.125
+flow.encoder.up_layer.conv.bias|64|0|0.25
+flow.encoder.up_embed.out.0.weight|64 64|0|0.25
+flow.encoder.up_embed.out.0.bias|64|0|0.25
+flow.encoder.up_embed.out.1.weight|64|1|0.5
+flow.encoder.up_embed.out.1.bias|64|0|0.25
+flow.encoder.up_encoders.0.self_attn.pos_bias_u|1 64|0|0.25
+flow.encoder.up_encoders.0.self_attn.pos_bias_v|1 64|0|0.25
+flow.encoder.up_encoders.0.self_attn.linear_q.weight|64 64|0|0.25
+flow.encoder.up_encoders.0.self_attn.linear_q.bias|64|0|0.25
+flow.encoder.up_encoders.0.self_attn.linear_k.weight|64 64|0|0.25
+flow.encoder.up_encoders.0.self_attn.linear_k.bias|64|0|0.25
+flow.encoder.up_encoders.0.self_attn.linear_v.weight|64 64|0|0.25
+flow.encoder.up_encoders.0.self_attn.linear_v.bias|64|0|0.25
+flow.encoder.up_encoders.0.self_attn.linear_out.weight|64 64|0|0.25
+flow.encoder.up_encoders.0.self_attn.linear_out.bias|64|0|0.25
+flow.encoder.up_encoders.0.self_attn.linear_pos.weight|64 64|0|0.25
+flow.encoder.up_encoders.0.feed_forward.w_1.weight|96 64|0|0.25
+flow.encoder.up_encoders.0.feed_forward.w_1.bias|96|0|0.25
+flow.encoder.up_encoders.0.feed_forward.w_2.weight|64 96|0|0.125
+flow.encoder.up_encoders.0.feed_forward.w_2.bias|64|0|0.25
+flow.encoder.up_encoders.0.norm_ff.weight|64|1|0.5
+flow.encoder.up_encoders.0.norm_ff.bias|64|0|0.25
+flow.encoder.up_encoders.0.norm_mha.weight|64|1|0.5
+flow.encoder.up_encoders.0.norm_mha.bias|64|0|0.25
+flow.encoder_proj.weight|80 64|0|0.25
+flow.encoder_proj.bias|80|0|0.25
+flow.decoder.estimator.time_mlp.linear_1.weight|256 320|0|0.125
+flow.decoder.estimator.time_mlp.linear_1.bias|256|0|0.25
+flow.decoder.estimator.time_mlp.linear_2.weight|256 256|0|0.125
+flow.decoder.estimator.time_mlp.linear_2.bias|256|0|0.25
+flow.decoder.estimator.down_blocks.0.0.mlp.1.weight|64 256|0|0.125
+flow.decoder.estimator.down_blocks.0.0.mlp.1.bias|64|0|0.25
+flow.decoder.estimator.down_blocks.0.0.block1.block.0.weight|64 320 3|0|0.0625
+flow.decoder.estimator.down_blocks.0.0.block1.block.0.bias|64|0|0.25
+flow.decoder.estimator.down_blocks.0.0.block1.block.2.weight|64|1|0.5
+flow.decoder.estimator.down_blocks.0.0.block1.block.2.bias|64|0|0.25
+flow.decoder.estimator.down_blocks.0.0.block2.block.0.weight|64 64 3|0|0.125
+flow.decoder.estimator.down_blocks.0.0.block2.block.0.bias|64|0|0.25
+flow.decoder.estimator.down_blocks.0.0.block2.block.2.weight|64|1|0.5
+flow.decoder.estimator.down_blocks.0.0.block2.block.2.bias|64|0|0.25
+flow.decoder.estimator.down_blocks.0.0.res_conv.weight|64 320 1|0|0.125
+flow.decoder.estimator.down_blocks.0.0.res_conv.bias|64|0|0.25
+flow.decoder.estimator.down_blocks.0.1.0.norm1.weight|64|1|0.5
+flow.decoder.estimator.down_blocks.0.1.0.norm1.bias|64|0|0.25
+flow.decoder.estimator.down_blocks.0.1.0.attn1.to_q.weight|64 64|0|0.25
+flow.decoder.estimator.down_blocks.0.1.0.attn1.to_k.weight|64 64|0|0.25
+flow.decoder.estimator.down_blocks.0.1.0.attn1.to_v.weight|64 64|0|0.25
+flow.decoder.estimator.down_blocks.0.1.0.attn1.to_out.0.weight|64 64|0|0.25
+flow.decoder.estimator.down_blocks.0.1.0.attn1.to_out.0.bias|64|0|0.25
+flow.decoder.estimator.down_blocks.0.1.0.norm3.weight|64|1|0.5
+flow.decoder.estimator.down_blocks.0.1.0.norm3.bias|64|0|0.25
+flow.decoder.estimator.down_blocks.0.1.0.ff.net.0.proj.weight|256 64|0|0.25
+flow.decoder.estimator.down_blocks.0.1.0.ff.net.0.proj.bias|256|0|0.25
+flow.decoder.estimator.down_blocks.0.1.0.ff.net.2.weight|64 256|0|0.125
+flow.decoder.estimator.down_blocks.0.1.0.ff.net.2.bias|64|0|0.25
+flow.decoder.estimator.down_blocks.0.2.weight|64 64 3|0|0.125
+flow.decoder.estimator.down_blocks.0.2.bias|64|0|0.25
+flow.decoder.estimator.mid_blocks.0.0.mlp.1.weight|64 256|0|0.125
+flow.decoder.estimator.mid_blocks.0.0.mlp.1.bias|64|0|0.25
+flow.decoder.estimator.mid_blocks.0.0.block1.block.0.weight|64 64 3|0|0.125
+flow.decoder.estimator.mid_blocks.0.0.block1.block.0.bias|64|0|0.25
+flow.decoder.estimator.mid_blocks.0.0.block1.block.2.weight|64|1|0.5
+flow.decoder.estimator.mid_blocks.0.0.block1.block.2.bias|64|0|0.25
+flow.decoder.estimator.mid_blocks.0.0.block2.block.0.weight|64 64 3|0|0.125
+flow.decoder.estimator.mid_blocks.0.0.block2.block.0.bias|64|0|0.25
+flow.decoder.estimator.mid_blocks.0.0.block2.block.2.weight|64|1|0.5
+flow.decoder.estimator.mid_blocks.0.0.block2.block.2.bias|64|0|0.25
+flow.decoder.estimator.mid_blocks.0.0.res_conv.weight|64 64 1|0|0.25
+flow.decoder.estimator.mid_blocks.0.0.res_conv.bias|64|0|0.25
+flow.decoder.estimator.mid_blocks.0.1.0.norm1.weight|64|1|0.5
+flow.decoder.estimator.mid_blocks.0.1.0.norm1.bias|64|0|0.25
+flow.decoder.estimator.mid_blocks.0.1.0.attn1.to_q.weight|64 64|0|0.25
+flow.decoder.estimator.mid_blocks.0.1.0.attn1.to_k.weight|64 64|0|0.25
+flow.decoder.estimator.mid_blocks.0.1.0.attn1.to_v.weight|64 64|0|0.25
+flow.decoder.estimator.mid_blocks.0.1.0.attn1.to_out.0.weight|64 64|0|0.25
+flow.decoder.estimator.mid_blocks.0.1.0.attn1.to_out.0.bias|64|0|0.25
+flow.decoder.estimator.mid_blocks.0.1.0.norm3.weight|64|1|0.5
+flow.decoder.estimator.mid_blocks.0.1.0.norm3.bias|64|0|0.25
+flow.decoder.estimator.mid_blocks.0.1.0.ff.net.0.proj.weight|256 64|0|0.25
+flow.decoder.estimator.mid_blocks.0.1.0.ff.net.0.proj.bias|256|0|0.25
+flow.decoder.estimator.mid_blocks.0.1.0.ff.net.2.weight|64 256|0|0.125
+flow.decoder.estimator.mid_blocks.0.1.0.ff.net.2.bias|64|0|0.25
+flow.decoder.estimator.mid_blocks.1.0.mlp.1.weight|64 256|0|0.125
+flow.decoder.estimator.mid_blocks.1.0.mlp.1.bias|64|0|0.25
+flow.decoder.estimator.mid_blocks.1.0.block1.block.0.weight|64 64 3|0|0.125
+flow.decoder.estimator.mid_blocks.1.0.block1.block.0.bias|64|0|0.25
+flow.decoder.estimator.mid_blocks.1.0.block1.block.2.weight|64|1|0.5
+flow.decoder.estimator.mid_blocks.1.0.block1.block.2.bias|64|0|0.25
+flow.decoder.estimator.mid_blocks.1.0.block2.block.0.weight|64 64 3|0|0.125
+flow.decoder.estimator.mid_blocks.1.0.block2.block.0.bias|64|0|0.25
+flow.decoder.estimator.mid_blocks.1.0.block2.block.2.weight|64|1|0.5
+flow.decoder.estimator.mid_blocks.1.0.block2.block.2.bias|64|0|0.25
+flow.decoder.estimator.mid_blocks.1.0.res_conv.weight|64 64 1|0|0.25
+flow.decoder.estimator.mid_blocks.1.0.res_conv.bias|64|0|0.25
+flow.decoder.estimator.mid_blocks.1.1.0.norm1.weight|64|1|0.5
+flow.decoder.estimator.mid_blocks.1.1.0.norm1.bias|64|0|0.25
+flow.decoder.estimator.mid_blocks.1.1.0.attn1.to_q.weight|64 64|0|0.25
+flow.decoder.estimator.mid_blocks.1.1.0.attn1.to_k.weight|64 64|0|0.25
+flow.decoder.estimator.mid_blocks.1.1.0.attn1.to_v.weight|64 64|0|0.25
+flow.decoder.estimator.mid_blocks.1.1.0.attn1.to_out.0.weight|64 64|0|0.25
+flow.decoder.estimator.mid_blocks.1.1.0.attn1.to_out.0.bias|64|0|0.25
+flow.decoder.estimator.mid_blocks.1.1.0.norm3.weight|64|1|0.5
+flow.decoder.estimator.mid_blocks.1.1.0.norm3.bias|64|0|0.25
+flow.decoder.estimator.mid_blocks.1.1.0.ff.net.0.proj.weight|256 64|0|0.25
+flow.decoder.estimator.mid_blocks.1.1.0.ff.net.0.proj.bias|256|0|0.25
+flow.decoder.estimator.mid_blocks.1.1.0.ff.net.2.weight|64 256|0|0.125
+flow.decoder.estimator.mid_blocks.1.1.0.ff.net.2.bias|64|0|0.25
+flow.decoder.estimator.up_blocks.0.0.mlp.1.weight|64 256|0|0.125
+flow.decoder.estimator.up_blocks.0.0.mlp.1.bias|64|0|0.25
+flow.decoder.estimator.up_blocks.0.0.block1.block.0.weight|64 128 3|0|0.0625
+flow.decoder.estimator.up_blocks.0.0.block1.block.0.bias|64|0|0.25
+flow.decoder.estimator.up_blocks.0.0.block1.block.2.weight|64|1|0.5
+flow.decoder.estimator.up_blocks.0.0.block1.block.2.bias|64|0|0.25
+flow.decoder.estimator.up_blocks.0.0.block2.block.0.weight|64 64 3|0|0.125
+flow.decoder.estimator.up_blocks.0.0.block2.block.0.bias|64|0|0.25
+flow.decoder.estimator.up_blocks.0.0.block2.block.2.weight|64|1|0.5
+flow.decoder.estimator.up_blocks.0.0.block2.block.2.bias|64|0|0.25
+flow.decoder.estimator.up_blocks.0.0.res_conv.weight|64 128 1|0|0.125
+flow.decoder.estimator.up_blocks.0.0.res_conv.bias|64|0|0.25
+flow.decoder.estimator.up_blocks.0.1.0.norm1.weight|64|1|0.5
+flow.decoder.estimator.up_blocks.0.1.0.norm1.bias|64|0|0.25
+flow.decoder.estimator.up_blocks.0.1.0.attn1.to_q.weight|64 64|0|0.25
+flow.decoder.estimator.up_blocks.0.1.0.attn1.to_k.weight|64 64|0|0.25
+flow.decoder.estimator.up_blocks.0.1.0.attn1.to_v.weight|64 64|0|0.25
+flow.decoder.estimator.up_blocks.0.1.0.attn1.to_out.0.weight|64 64|0|0.25
+flow.decoder.estimator.up_blocks.0.1.0.attn1.to_out.0.bias|64|0|0.25
+flow.decoder.estimator.up_blocks.0.1.0.norm3.weight|64|1|0.5
+flow.decoder.estimator.up_blocks.0.1.0.norm3.bias|64|0|0.25
+flow.decoder.estimator.up_blocks.0.1.0.ff.net.0.proj.weight|256 64|0|0.25
+flow.decoder.estimator.up_blocks.0.1.0.ff.net.0.proj.bias|256|0|0.25
+flow.decoder.estimator.up_blocks.0.1.0.ff.net.2.weight|64 256|0|0.125
+flow.decoder.estimator.up_blocks.0.1.0.ff.net.2.bias|64|0|0.25
+flow.decoder.estimator.up_blocks.0.2.weight|64 64 3|0|0.125
+flow.decoder.estimator.up_blocks.0.2.bias|64|0|0.25
+flow.decoder.estimator.final_block.block.0.weight|64 64 3|0|0.125
+flow.decoder.estimator.final_block.block.0.bias|64|0|0.25
+flow.decoder.estimator.final_block.block.2.weight|64|1|0.5
+flow.decoder.estimator.final_block.block.2.bias|64|0|0.25
+flow.decoder.estimator.final_proj.weight|80 64 1|0|0.25
+flow.decoder.estimator.final_proj.bias|80|0|0.25
+flow.decoder.estimator.time_embed_mixer.weight|256 512|0|0.125
+mel2wav.m_source.l_linear.weight|1 9|0|0.5
+mel2wav.m_source.l_linear.bias|1|0|0.25
+mel2wav.conv_pre.bias|32|0|0.25
+mel2wav.conv_pre.parametrizations.weight.original0|32 1 1|1|0.25
+mel2wav.conv_pre.parametrizations.weight.original1|32 80 7|0|0.0625
+mel2wav.ups.0.bias|16|0|0.25
+mel2wav.ups.0.parametrizations.weight.original0|32 1 1|1|0.25
+mel2wav.ups.0.parametrizations.weight.original1|32 16 16|0|0.125
+mel2wav.ups.1.bias|8|0|0.25
+mel2wav.ups.1.parametrizations.weight.original0|16 1 1|1|0.25
+mel2wav.ups.1.parametrizations.weight.original1|16 8 11|0|0.25
+mel2wav.ups.2.bias|4|0|0.25
+mel2wav.ups.2.parametrizations.weight.original0|8 1 1|1|0.25
+mel2wav.ups.2.parametrizations.weight.original1|8 4 7|0|0.25
+mel2wav.source_downs.0.weight|16 18 30|0|0.0625
+mel2wav.source_downs.0.bias|16|0|0.25
+mel2wav.source_downs.1.weight|8 18 6|0|0.125
+mel2wav.source_downs.1.bias|8|0|0.25
+mel2wav.source_downs.2.weight|4 18 1|0|0.5
+mel2wav.source_downs.2.bias|4|0|0.25
+mel2wav.source_resblocks.0.convs1.0.bias|16|0|0.25
+mel2wav.source_resblocks.0.convs1.0.parametrizations.weight.original0|16 1 1|1|0.25
+mel2wav.source_resblocks.0.convs1.0.parametrizations.weight.original1|16 16 7|0|0.125
+mel2wav.source_resblocks.0.convs1.1.bias|16|0|0.25
+mel2wav.source_resblocks.0.convs1.1.parametrizations.weight.original0|16 1 1|1|0.25
+mel2wav.source_resblocks.0.convs1.1.parametrizations.weight.original1|16 16 7|0|0.125
+mel2wav.source_resblocks.0.convs1.2.bias|16|0|0.25
+mel2wav.source_resblocks.0.convs1.2.parametrizations.weight.original0|16 1 1|1|0.25
+mel2wav.source_resblocks.0.convs1.2.parametrizations.weight.original1|16 16 7|0|0.125
+mel2wav.source_resblocks.0.convs2.0.bias|16|0|0.25
+mel2wav.source_resblocks.0.convs2.0.parametrizations.weight.original0|16 1 1|1|0.25
+mel2wav.source_resblocks.0.convs2.0.parametrizations.weight.original1|16 16 7|0|0.125
+mel2wav.source_resblocks.0.convs2.1.bias|16|0|0.25
+mel2wav.source_resblocks.0.convs2.1.parametrizations.weight.original0|16 1 1|1|0.25
+mel2wav.source_resblocks.0.convs2.1.parametrizations.weight.original1|16 16 7|0|0.125
+mel2wav.source_resblocks.0.convs2.2.bias|16|0|0.25
+mel2wav.source_resblocks.0.convs2.2.parametrizations.weight.original0|16 1 1|1|0.25
+mel2wav.source_resblocks.0.convs2.2.parametrizations.weight.original1|16 16 7|0|0.125
+mel2wav.source_resblocks.0.activations1.0.alpha|16|1|0.5
+mel2wav.source_resblocks.0.activations1.1.alpha|16|1|0.5
+mel2wav.source_resblocks.0.activations1.2.alpha|16|1|0.5
+mel2wav.source_resblocks.0.activations2.0.alpha|16|1|0.5
+mel2wav.source_resblocks.0.activations2.1.alpha|16|1|0.5
+mel2wav.source_resblocks.0.activations2.2.alpha|16|1|0.5
+mel2wav.source_resblocks.1.convs1.0.bias|8|0|0.25
+mel2wav.source_resblocks.1.convs1.0.parametrizations.weight.original0|8 1 1|1|0.25
+mel2wav.source_resblocks.1.convs1.0.parametrizations.weight.original1|8 8 7|0|0.25
+mel2wav.source_resblocks.1.convs1.1.bias|8|0|0.25
+mel2wav.source_resblocks.1.convs1.1.parametrizations.weight.original0|8 1 1|1|0.25
+mel2wav.source_resblocks.1.convs1.1.parametrizations.weight.original1|8 8 7|0|0.25
+mel2wav.source_resblocks.1.convs1.2.bias|8|0|0.25
+mel2wav.source_resblocks.1.convs1.2.parametrizations.weight.original0|8 1 1|1|0.25
+mel2wav.source_resblocks.1.convs1.2.parametrizations.weight.original1|8 8 7|0|0.25
+mel2wav.source_resblocks.1.convs2.0.bias|8|0|0.25
+mel2wav.source_resblocks.1.convs2.0.parametrizations.weight.original0|8 1 1|1|0.25
+mel2wav.source_resblocks.1.convs2.0.parametrizations.weight.original1|8 8 7|0|0.25
+mel2wav.source_resblocks.1.convs2.1.bias|8|0|0.25
+mel2wav.source_resblocks.1.convs2.1.parametrizations.weight.original0|8 1 1|1|0.25
+mel2wav.source_resblocks.1.convs2.1.parametrizations.weight.original1|8 8 7|0|0.25
+mel2wav.source_resblocks.1.convs2.2.bias|8|0|0.25
+mel2wav.source_resblocks.1.convs2.2.parametrizations.weight.original0|8 1 1|1|0.25
+mel2wav.source_resblocks.1.convs2.2.parametrizations.weight.original1|8 8 7|0|0.25
+mel2wav.source_resblocks.1.activations1.0.alpha|8|1|0.5
+mel2wav.source_resblocks.1.activations1.1.alpha|8|1|0.5
+mel2wav.source_resblocks.1.activations1.2.alpha|8|1|0.5
+mel2wav.source_resblocks.1.activations2.0.alpha|8|1|0.5
+mel2wav.source_resblocks.1.activations2.1.alpha|8|1|0.5
+mel2wav.source_resblocks.1.activations2.2.alpha|8|1|0.5
+mel2wav.source_resblocks.2.convs1.0.bias|4|0|0.25
+mel2wav.source_resblocks.2.convs1.0.parametrizations.weight.original0|4 1 1|1|0.25
+mel2wav.source_resblocks.2.convs1.0.parametrizations.weight.original1|4 4 11|0|0.25
+mel2wav.source_resblocks.2.convs1.1.bias|4|0|0.25
+mel2wav.source_resblocks.2.convs1.1.parametrizations.weight.original0|4 1 1|1|0.25
+mel2wav.source_resblocks.2.convs1.1.parametrizations.weight.original1|4 4 11|0|0.25
+mel2wav.source_resblocks.2.convs1.2.bias|4|0|0.25
+mel2wav.source_resblocks.2.convs1.2.parametrizations.weight.original0|4 1 1|1|0.25
+mel2wav.source_resblocks.2.convs1.2.parametrizations.weight.original1|4 4 11|0|0.25
+mel2wav.source_resblocks.2.convs2.0.bias|4|0|0.25
+mel2wav.source_resblocks.2.convs2.0.parametrizations.weight.original0|4 1 1|1|0.25
+mel2wav.source_resblocks.2.convs2.0.parametrizations.weight.original1|4 4 11|0|0.25
+mel2wav.source_resblocks.2.convs2.1.bias|4|0|0.25
+mel2wav.source_resblocks.2.convs2.1.parametrizations.weight.original0|4 1 1|1|0.25
+mel2wav.source_resblocks.2.convs2.1.parametrizations.weight.original1|4 4 11|0|0.25
+mel2wav.source_resblocks.2.convs2.2.bias|4|0|0.25
+mel2wav.source_resblocks.2.convs2.2.parametrizations.weight.original0|4 1 1|1|0.25
+mel2wav.source_resblocks.2.convs2.2.parametrizations.weight.original1|4 4 11|0|0.25
+mel2wav.source_resblocks.2.activations1.0.alpha|4|1|0.5
+mel2wav.source_resblocks.2.activations1.1.alpha|4|1|0.5
+mel2wav.source_resblocks.2.activations1.2.alpha|4|1|0.5
+mel2wav.source_resblocks.2.activations2.0.alpha|4|1|0.5
+mel2wav.source_resblocks.2.activations2.1.alpha|4|1|0.5
+mel2wav.source_resblocks.2.activations2.2.alpha|4|1|0.5
+mel2wav.resblocks.0.convs1.0.bias|16|0|0.25
+mel2wav.resblocks.0.convs1.0.parametrizations.weight.original0|16 1 1|1|0.25
+mel2wav.resblocks.0.convs1.0.parametrizations.weight.original1|16 16 3|0|0.25
+mel2wav.resblocks.0.convs1.1.bias|16|0|0.25
+mel2wav.resblocks.0.convs1.1.parametrizations.weight.original0|16 1 1|1|0.25
+mel2wav.resblocks.0.convs1.1.parametrizations.weight.original1|16 16 3|0|0.25
+mel2wav.resblocks.0.convs1.2.bias|16|0|0.25
+mel2wav.resblocks.0.convs1.2.parametrizations.weight.original0|16 1 1|1|0.25
+mel2wav.resblocks.0.convs1.2.parametrizations.weight.original1|16 16 3|0|0.25
+mel2wav.resblocks.0.convs2.0.bias|16|0|0.25
+mel2wav.resblocks.0.convs2.0.parametrizations.weight.original0|16 1 1|1|0.25
+mel2wav.resblocks.0.convs2.0.parametrizations.weight.original1|16 16 3|0|0.25
+mel2wav.resblocks.0.convs2.1.bias|16|0|0.25
+mel2wav.resblocks.0.convs2.1.parametrizations.weight.original0|16 1 1|1|0.25
+mel2wav.resblocks.0.convs2.1.parametrizations.weight.original1|16 16 3|0|0.25
+mel2wav.resblocks.0.convs2.2.bias|16|0|0.25
+mel2wav.resblocks.0.convs2.2.parametrizations.weight.original0|16 1 1|1|0.25
+mel2wav.resblocks.0.convs2.2.parametrizations.weight.original1|16 16 3|0|0.25
+mel2wav.resblocks.0.activations1.0.alpha|16|1|0.5
+mel2wav.resblocks.0.activations1.1.alpha|16|1|0.5
+mel2wav.resblocks.0.activations1.2.alpha|16|1|0.5
+mel2wav.resblocks.0.activations2.0.alpha|16|1|0.5
+mel2wav.resblocks.0.activations2.1.alpha|16|1|0.5
+mel2wav.resblocks.0.activations2.2.alpha|16|1|0.5
+mel2wav.resblocks.1.convs1.0.bias|16|0|0.25
+mel2wav.resblocks.1.convs1.0.parametrizations.weight.original0|16 1 1|1|0.25
+mel2wav.resblocks.1.convs1.0.parametrizations.weight.original1|16 16 7|0|0.125
+mel2wav.resblocks.1.convs1.1.bias|16|0|0.25
+mel2wav.resblocks.1.convs1.1.parametrizations.weight.original0|16 1 1|1|0.25
+mel2wav.resblocks.1.convs1.1.parametrizations.weight.original1|16 16 7|0|0.125
+mel2wav.resblocks.1.convs1.2.bias|16|0|0.25
+mel2wav.resblocks.1.convs1.2.parametrizations.weight.original0|16 1 1|1|0.25
+mel2wav.resblocks.1.convs1.2.parametrizations.weight.original1|16 16 7|0|0.125
+mel2wav.resblocks.1.convs2.0.bias|16|0|0.25
+mel2wav.resblocks.1.convs2.0.parametrizations.weight.original0|16 1 1|1|0.25
+mel2wav.resblocks.1.convs2.0.parametrizations.weight.original1|16 16 7|0|0.125
+mel2wav.resblocks.1.convs2.1.bias|16|0|0.25
+mel2wav.resblocks.1.convs2.1.parametrizations.weight.original0|16 1 1|1|0.25
+mel2wav.resblocks.1.convs2.1.parametrizations.weight.original1|16 16 7|0|0.125
+mel2wav.resblocks.1.convs2.2.bias|16|0|0.25
+mel2wav.resblocks.1.convs2.2.parametrizations.weight.original0|16 1 1|1|0.25
+mel2wav.resblocks.1.convs2.2.parametrizations.weight.original1|16 16 7|0|0.125
+mel2wav.resblocks.1.activations1.0.alpha|16|1|0.5
+mel2wav.resblocks.1.activations1.1.alpha|16|1|0.5
+mel2wav.resblocks.1.activations1.2.alpha|16|1|0.5
+mel2wav.resblocks.1.activations2.0.alpha|16|1|0.5
+mel2wav.resblocks.1.activations2.1.alpha|16|1|0.5
+mel2wav.resblocks.1.activations2.2.alpha|16|1|0.5
+mel2wav.resblocks.2.convs1.0.bias|16|0|0.25
+mel2wav.resblocks.2.convs1.0.parametrizations.weight.original0|16 1 1|1|0.25
+mel2wav.resblocks.2.convs1.0.parametrizations.weight.original1|16 16 11|0|0.125
+mel2wav.resblocks.2.convs1.1.bias|16|0|0.25
+mel2wav.resblocks.2.convs1.1.parametrizations.weight.original0|16 1 1|1|0.25
+mel2wav.resblocks.2.convs1.1.parametrizations.weight.original1|16 16 11|0|0.125
+mel2wav.resblocks.2.convs1.2.bias|16|0|0.25
+mel2wav.resblocks.2.convs1.2.parametrizations.weight.original0|16 1 1|1|0.25
+mel2wav.resblocks.2.convs1.2.parametrizations.weight.original1|16 16 11|0|0.125
+mel2wav.resblocks.2.convs2.0.bias|16|0|0.25
+mel2wav.resblocks.2.convs2.0.parametrizations.weight.original0|16 1 1|1|0.25
+mel2wav.resblocks.2.convs2.0.parametrizations.weight.original1|16 16 11|0|0.125
+mel2wav.resblocks.2.convs2.1.bias|16|0|0.25
+mel2wav.resblocks.2.convs2.1.parametrizations.weight.original0|16 1 1|1|0.25
+mel2wav.resblocks.2.convs2.1.parametrizations.weight.original1|16 16 11|0|0.125
+mel2wav.resblocks.2.convs2.2.bias|16|0|0.25
+mel2wav.resblocks.2.convs2.2.parametrizations.weight.original0|16 1 1|1|0.25
+mel2wav.resblocks.2.convs2.2.parametrizations.weight.original1|16 16 11|0|0.125
+mel2wav.resblocks.2.activations1.0.alpha|16|1|0.5
+mel2wav.resblocks.2.activations1.1.alpha|16|1|0.5
+mel2wav.resblocks.2.activations1.2.alpha|16|1|0.5
+mel2wav.resblocks.2.activations2.0.alpha|16|1|0.5
+mel2wav.resblocks.2.activations2.1.alpha|16|1|0.5
+mel2wav.resblocks.2.activations2.2.alpha|16|1|0.5
+mel2wav.resblocks.3.convs1.0.bias|8|0|0.25
+mel2wav.resblocks.3.convs1.0.parametrizations.weight.original0|8 1 1|1|0.25
+mel2wav.resblocks.3.convs1.0.parametrizations.weight.original1|8 8 3|0|0.25
+mel2wav.resblocks.3.convs1.1.bias|8|0|0.25
+mel2wav.resblocks.3.convs1.1.parametrizations.weight.original0|8 1 1|1|0.25
+mel2wav.resblocks.3.convs1.1.parametrizations.weight.original1|8 8 3|0|0.25
+mel2wav.resblocks.3.convs1.2.bias|8|0|0.25
+mel2wav.resblocks.3.convs1.2.parametrizations.weight.original0|8 1 1|1|0.25
+mel2wav.resblocks.3.convs1.2.parametrizations.weight.original1|8 8 3|0|0.25
+mel2wav.resblocks.3.convs2.0.bias|8|0|0.25
+mel2wav.resblocks.3.convs2.0.parametrizations.weight.original0|8 1 1|1|0.25
+mel2wav.resblocks.3.convs2.0.parametrizations.weight.original1|8 8 3|0|0.25
+mel2wav.resblocks.3.convs2.1.bias|8|0|0.25
+mel2wav.resblocks.3.convs2.1.parametrizations.weight.original0|8 1 1|1|0.25
+mel2wav.resblocks.3.convs2.1.parametrizations.weight.original1|8 8 3|0|0.25
+mel2wav.resblocks.3.convs2.2.bias|8|0|0.25
+mel2wav.resblocks.3.convs2.2.parametrizations.weight.original0|8 1 1|1|0.25
+mel2wav.resblocks.3.convs2.2.parametrizations.weight.original1|8 8 3|0|0.25
+mel2wav.resblocks.3.activations1.0.alpha|8|1|0.5
+mel2wav.resblocks.3.activations1.1.alpha|8|1|0.5
+mel2wav.resblocks.3.activations1.2.alpha|8|1|0.5
+mel2wav.resblocks.3.activations2.0.alpha|8|1|0.5
+mel2wav.resblocks.3.activations2.1.alpha|8|1|0.5
+mel2wav.resblocks.3.activations2.2.alpha|8|1|0.5
+mel2wav.resblocks.4.convs1.0.bias|8|0|0.25
+mel2wav.resblocks.4.convs1.0.parametrizations.weight.original0|8 1 1|1|0.25
+mel2wav.resblocks.4.convs1.0.parametrizations.weight.original1|8 8 7|0|0.25
+mel2wav.resblocks.4.convs1.1.bias|8|0|0.25
+mel2wav.resblocks.4.convs1.1.parametrizations.weight.original0|8 1 1|1|0.25
+mel2wav.resblocks.4.convs1.1.parametrizations.weight.original1|8 8 7|0|0.25
+mel2wav.resblocks.4.convs1.2.bias|8|0|0.25
+mel2wav.resblocks.4.convs1.2.parametrizations.weight.original0|8 1 1|1|0.25
+mel2wav.resblocks.4.convs1.2.parametrizations.weight.original1|8 8 7|0|0.25
+mel2wav.resblocks.4.convs2.0.bias|8|0|0.25
+mel2wav.resblocks.4.convs2.0.parametrizations.weight.original0|8 1 1|1|0.25
+mel2wav.resblocks.4.convs2.0.parametrizations.weight.original1|8 8 7|0|0.25
+mel2wav.resblocks.4.convs2.1.bias|8|0|0.25
+mel2wav.resblocks.4.convs2.1.parametrizations.weight.original0|8 1 1|1|0.25
+mel2wav.resblocks.4.convs2.1.parametrizations.weight.original1|8 8 7|0|0.25
+mel2wav.resblocks.4.convs2.2.bias|8|0|0.25
+mel2wav.resblocks.4.convs2.2.parametrizations.weight.original0|8 1 1|1|0.25
+mel2wav.resblocks.4.convs2.2.parametrizations.weight.original1|8 8 7|0|0.25
+mel2wav.resblocks.4.activations1.0.alpha|8|1|0.5
+mel2wav.resblocks.4.activations1.1.alpha|8|1|0.5
+mel2wav.resblocks.4.activations1.2.alpha|8|1|0.5
+mel2wav.resblocks.4.activations2.0.alpha|8|1|0.5
+mel2wav.resblocks.4.activations2.1.alpha|8|1|0.5
+mel2wav.resblocks.4.activations2.2.alpha|8|1|0.5
+mel2wav.resblocks.5.convs1.0.bias|8|0|0.25
+mel2wav.resblocks.5.convs1.0.parametrizations.weight.original0|8 1 1|1|0.25
+mel2wav.resblocks.5.convs1.0.parametrizations.weight.original1|8 8 11|0|0.25
+mel2wav.resblocks.5.convs1.1.bias|8|0|0.25
+mel2wav.resblocks.5.convs1.1.parametrizations.weight.original0|8 1 1|1|0.25
+mel2wav.resblocks.5.convs1.1.parametrizations.weight.original1|8 8 11|0|0.25
+mel2wav.resblocks.5.convs1.2.bias|8|0|0.25
+mel2wav.resblocks.5.convs1.2.parametrizations.weight.original0|8 1 1|1|0.25
+mel2wav.resblocks.5.convs1.2.parametrizations.weight.original1|8 8 11|0|0.25
+mel2wav.resblocks.5.convs2.0.bias|8|0|0.25
+mel2wav.resblocks.5.convs2.0.parametrizations.weight.original0|8 1 1|1|0.25
+mel2wav.resblocks.5.convs2.0.parametrizations.weight.original1|8 8 11|0|0.25
+mel2wav.resblocks.5.convs2.1.bias|8|0|0.25
+mel2wav.resblocks.5.convs2.1.parametrizations.weight.original0|8 1 1|1|0.25
+mel2wav.resblocks.5.convs2.1.parametrizations.weight.original1|8 8 11|0|0.25
+mel2wav.resblocks.5.convs2.2.bias|8|0|0.25
+mel2wav.resblocks.5.convs2.2.parametrizations.weight.original0|8 1 1|1|0.25
+mel2wav.resblocks.5.convs2.2.parametrizations.weight.original1|8 8 11|0|0.25
+mel2wav.resblocks.5.activations1.0.alpha|8|1|0.5
+mel2wav.resblocks.5.activations1.1.alpha|8|1|0.5
+mel2wav.resblocks.5.activations1.2.alpha|8|1|0.5
+mel2wav.resblocks.5.activations2.0.alpha|8|1|0.5
+mel2wav.resblocks.5.activations2.1.alpha|8|1|0.5
+mel2wav.resblocks.5.activations2.2.alpha|8|1|0.5
+mel2wav.resblocks.6.convs1.0.bias|4|0|0.25
+mel2wav.resblocks.6.convs1.0.parametrizations.weight.original0|4 1 1|1|0.25
+mel2wav.resblocks.6.convs1.0.parametrizations.weight.original1|4 4 3|0|0.5
+mel2wav.resblocks.6.convs1.1.bias|4|0|0.25
+mel2wav.resblocks.6.convs1.1.parametrizations.weight.original0|4 1 1|1|0.25
+mel2wav.resblocks.6.convs1.1.parametrizations.weight.original1|4 4 3|0|0.5
+mel2wav.resblocks.6.convs1.2.bias|4|0|0.25
+mel2wav.resblocks.6.convs1.2.parametrizations.weight.original0|4 1 1|1|0.25
+mel2wav.resblocks.6.convs1.2.parametrizations.weight.original1|4 4 3|0|0.5
+mel2wav.resblocks.6.convs2.0.bias|4|0|0.25
+mel2wav.resblocks.6.convs2.0.parametrizations.weight.original0|4 1 1|1|0.25
+mel2wav.resblocks.6.convs2.0.parametrizations.weight.original1|4 4 3|0|0.5
+mel2wav.resblocks.6.convs2.1.bias|4|0|0.25
+mel2wav.resblocks.6.convs2.1.parametrizations.weight.original0|4 1 1|1|0.25
+mel2wav.resblocks.6.convs2.1.parametrizations.weight.original1|4 4 3|0|0.5
+mel2wav.resblocks.6.convs2.2.bias|4|0|0.25
+mel2wav.resblocks.6.convs2.2.parametrizations.weight.original0|4 1 1|1|0.25
+mel2wav.resblocks.6.convs2.2.parametrizations.weight.original1|4 4 3|0|0.5
+mel2wav.resblocks.6.activations1.0.alpha|4|1|0.5
+mel2wav.resblocks.6.activations1.1.alpha|4|1|0.5
+mel2wav.resblocks.6.activations1.2.alpha|4|1|0.5
+mel2wav.resblocks.6.activations2.0.alpha|4|1|0.5
+mel2wav.resblocks.6.activations2.1.alpha|4|1|0.5
+mel2wav.resblocks.6.activations2.2.alpha|4|1|0.5
+mel2wav.resblocks.7.convs1.0.bias|4|0|0.25
+mel2wav.resblocks.7.convs1.0.parametrizations.weight.original0|4 1 1|1|0.25
+mel2wav.resblocks.7.convs1.0.parametrizations.weight.original1|4 4 7|0|0.25
+mel2wav.resblocks.7.convs1.1.bias|4|0|0.25
+mel2wav.resblocks.7.convs1.1.parametrizations.weight.original0|4 1 1|1|0.25
+mel2wav.resblocks.7.convs1.1.parametrizations.weight.original1|4 4 7|0|0.25
+mel2wav.resblocks.7.convs1.2.bias|4|0|0.25
+mel2wav.resblocks.7.convs1.2.parametrizations.weight.original0|4 1 1|1|0.25
+mel2wav.resblocks.7.convs1.2.parametrizations.weight.original1|4 4 7|0|0.25
+mel2wav.resblocks.7.convs2.0.bias|4|0|0.25
+mel2wav.resblocks.7.convs2.0.parametrizations.weight.original0|4 1 1|1|0.25
+mel2wav.resblocks.7.convs2.0.parametrizations.weight.original1|4 4 7|0|0.25
+mel2wav.resblocks.7.convs2.1.bias|4|0|0.25
+mel2wav.resblocks.7.convs2.1.parametrizations.weight.original0|4 1 1|1|0.25
+mel2wav.resblocks.7.convs2.1.parametrizations.weight.original1|4 4 7|0|0.25
+mel2wav.resblocks.7.convs2.2.bias|4|0|0.25
+mel2wav.resblocks.7.convs2.2.parametrizations.weight.original0|4 1 1|1|0.25
+mel2wav.resblocks.7.convs2.2.parametrizations.weight.original1|4 4 7|0|0.25
+mel2wav.resblocks.7.activations1.0.alpha|4|1|0.5
+mel2wav.resblocks.7.activations1.1.alpha|4|1|0.5
+mel2wav.resblocks.7.activations1.2.alpha|4|1|0.5
+mel2wav.resblocks.7.activations2.0.alpha|4|1|0.5
+mel2wav.resblocks.7.activations2.1.alpha|4|1|0.5
+mel2wav.resblocks.7.activations2.2.alpha|4|1|0.5
+mel2wav.resblocks.8.convs1.0.bias|4|0|0.25
+mel2wav.resblocks.8.convs1.0.parametrizations.weight.original0|4 1 1|1|0.25
+mel2wav.resblocks.8.convs1.0.parametrizations.weight.original1|4 4 11|0|0.25
+mel2wav.resblocks.8.convs1.1.bias|4|0|0.25
+mel2wav.resblocks.8.convs1.1.parametrizations.weight.original0|4 1 1|1|0.25
+mel2wav.resblocks.8.convs1.1.parametrizations.weight.original1|4 4 11|0|0.25
+mel2wav.resblocks.8.convs1.2.bias|4|0|0.25
+mel2wav.resblocks.8.convs1.2.parametrizations.weight.original0|4 1 1|1|0.25
+mel2wav.resblocks.8.convs1.2.parametrizations.weight.original1|4 4 11|0|0.25
+mel2wav.resblocks.8.convs2.0.bias|4|0|0.25
+mel2wav.resblocks.8.convs2.0.parametrizations.weight.original0|4 1 1|1|0.25
+mel2wav.resblocks.8.convs2.0.parametrizations.weight.original1|4 4 11|0|0.25
+mel2wav.resblocks.8.convs2.1.bias|4|0|0.25
+mel2wav.resblocks.8.convs2.1.parametrizations.weight.original0|4 1 1|1|0.25
+mel2wav.resblocks.8.convs2.1.parametrizations.weight.original1|4 4 11|0|0.25
+mel2wav.resblocks.8.convs2.2.bias|4|0|0.25
+mel2wav.resblocks.8.convs2.2.parametrizations.weight.original0|4 1 1|1|0.25
+mel2wav.resblocks.8.convs2.2.parametrizations.weight.original1|4 4 11|0|0.25
+mel2wav.resblocks.8.activations1.0.alpha|4|1|0.5
+mel2wav.resblocks.8.activations1.1.alpha|4|1|0.5
+mel2wav.resblocks.8.activations1.2.alpha|4|1|0.5
+mel2wav.resblocks.8.activations2.0.alpha|4|1|0.5
+mel2wav.resblocks.8.activations2.1.alpha|4|1|0.5
+mel2wav.resblocks.8.activations2.2.alpha|4|1|0.5
+mel2wav.conv_post.bias|18|0|0.25
+mel2wav.conv_post.parametrizations.weight.original0|18 1 1|1|0.25
+mel2wav.conv_post.parametrizations.weight.original1|18 4 7|0|0.25

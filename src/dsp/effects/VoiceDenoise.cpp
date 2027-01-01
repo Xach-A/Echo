@@ -26,8 +26,10 @@
 // microphones never interact). RNNoise works at 48 kHz in 480-sample frames;
 // other engine rates are resampled transparently.
 #include "core/Resampler.h"
+#include "core/Simd.h"
 #include "dsp/effects/EffectUtil.h"
 #include "dsp/NoiseSuppressorInfo.h"
+#include "dsp/SpeechDetector.h"
 
 #include <algorithm>
 #include <cmath>
@@ -50,11 +52,13 @@ constexpr float kScale = 32768.0f; // RNNoise expects 16-bit sample scale
 // RNNoise's pitch filter can lift a loud, strongly voiced sound a little above
 // its input (by up to about 0.4 dB): its output is kept under full scale with
 // a soft knee from -0.45 dBFS. Nothing below that changes.
-inline float underFullScale(float y) {
+inline void underFullScale(float* y, int n) {
     constexpr float knee = 0.95f;
-    const float a = std::fabs(y);
-    if (a <= knee) return y;
-    return std::copysign(knee + (1.0f - knee) * std::tanh((a - knee) / (1.0f - knee)), y);
+    if (simd::peak(y, n) <= knee) return;
+    for (int i = 0; i < n; ++i) {
+        const float a = std::fabs(y[i]);
+        if (a > knee) y[i] = std::copysign(knee + (1.0f - knee) * std::tanh((a - knee) / (1.0f - knee)), y[i]);
+    }
 }
 // Frames the output is held back for the speech check. With RNNoise's own
 // delay (its voice probability describes the newest input frame, its audio
@@ -75,6 +79,11 @@ constexpr float kGateSoundDb = 15.0f;
 constexpr float kSteadyDropDb = 6.0f;
 constexpr float kFloorRiseDb = 0.05f; // background estimate: follows drops at once, rises 5 dB/s
 constexpr int kClickHoldFrames = 20;   // keeps the ends of words
+// The "d" of "good" is a short silence and a burst: as sudden as a keystroke,
+// but no louder than the word and right behind it (forty people reading aloud:
+// 70 ms after the voice as a rule, 95 of 100 within 170). A key pressed that
+// soon after a word passes too; the word drowns it.
+constexpr int kBurstFrames = 16;
 constexpr int kHist = 32;              // voice-probability history (frames)
 
 const ParamInfo kVdParams[] = {
@@ -108,15 +117,21 @@ struct Fifo {
     }
     size_t size() const { return w - r; }
     void push(const float* x, size_t n) {
-        for (size_t i = 0; i < n; ++i) buf[(w + i) % buf.size()] = x[i];
+        const size_t at = w % buf.size(), first = std::min(n, buf.size() - at);
+        std::copy_n(x, first, buf.data() + at);
+        std::copy_n(x + first, n - first, buf.data());
         w += n;
     }
     void pushZeros(size_t n) {
-        for (size_t i = 0; i < n; ++i) buf[(w + i) % buf.size()] = 0.0f;
+        const size_t at = w % buf.size(), first = std::min(n, buf.size() - at);
+        std::fill_n(buf.data() + at, first, 0.0f);
+        std::fill_n(buf.data(), n - first, 0.0f);
         w += n;
     }
     void pop(float* x, size_t n) {
-        for (size_t i = 0; i < n; ++i) x[i] = buf[(r + i) % buf.size()];
+        const size_t at = r % buf.size(), first = std::min(n, buf.size() - at);
+        std::copy_n(buf.data() + at, first, x);
+        std::copy_n(buf.data(), n - first, x + first);
         r += n;
     }
 };
@@ -140,6 +155,7 @@ public:
 
 protected:
     void onPrepare() override {
+        useFastRnnoise();
         for (auto*& s : st_) {
             if (s) rnnoise_destroy(s);
             s = rnnoise_create(nullptr);
@@ -211,6 +227,7 @@ protected:
         floorDb_ = 20.0f;
         gateGain_ = 1.0f;
         hold_ = 0;
+        lastVoice_ = -kHist;
         vad_ = 0.0f;
     }
 
@@ -238,26 +255,26 @@ protected:
                 in48_[c].pop(frameIn, kFrame);
                 dry48_[c].push(frameIn, kFrame);
                 dry48_[c].pop(dry48, kFrame);
-                for (int i = 0; i < kFrame; ++i) frameIn[i] *= kScale;
+                double e = 0.0;
+                for (int i = 0; i < kFrame; ++i) {
+                    e += static_cast<double>(frameIn[i]) * frameIn[i];
+                    frameIn[i] *= kScale;
+                }
+                inPow += e;
                 const float prob = rnnoise_process_frame(st_[c], frameOut, frameIn);
                 const int64_t k = frames_[c]++;
                 if (c == 0) {
                     vad_ = prob;
                     vadHist_[k % kHist] = prob;
-                    double e = 0.0;
-                    for (int i = 0; i < kFrame; ++i) e += static_cast<double>(frameIn[i]) * frameIn[i];
-                    const float level = static_cast<float>(10.0 * std::log10(e / kFrame / (kScale * kScale) + 1e-12));
+                    const float level = static_cast<float>(10.0 * std::log10(e / kFrame + 1e-12));
                     levelHist_[k % kHist] = level;
                     floorDb_ = level < floorDb_ ? level : floorDb_ + kFloorRiseDb;
                 }
-                for (int i = 0; i < kFrame; ++i) {
-                    const float x = frameIn[i] / kScale;
-                    float y = underFullScale(frameOut[i] / kScale);
-                    if (residual > 0.0f) y += residual * (dry48[i] - y);
-                    inPow += static_cast<double>(x) * x;
-                    outPow += static_cast<double>(y) * y;
-                    frameOut[i] = y;
-                }
+                for (int i = 0; i < kFrame; ++i) frameOut[i] *= 1.0f / kScale;
+                underFullScale(frameOut, kFrame);
+                if (residual > 0.0f)
+                    for (int i = 0; i < kFrame; ++i) frameOut[i] += residual * (dry48[i] - frameOut[i]);
+                for (int i = 0; i < kFrame; ++i) outPow += static_cast<double>(frameOut[i]) * frameOut[i];
                 look_[c].push(frameOut, kFrame);
                 look_[c].pop(frameOut, kFrame); // the frame kLook frames back
                 float* curve = &curves_[static_cast<size_t>(k % curveFrames_) * kFrame];
@@ -313,7 +330,7 @@ private:
                 while (s > a - kConfirm && voiced(s - 1)) --s;
                 while (e < k && voiced(e + 1)) ++e;
                 open = e - s + 1 >= kConfirm && !keystroke(s, k);
-                if (open) hold_ = gate ? static_cast<int>(p(4) / 10.0f) : kClickHoldFrames;
+                if (open) hold_ = gate ? static_cast<int>(p(4) / 10.0f) : kClickHoldFrames, lastVoice_ = a;
             } else {
                 // Just before speech starts: open a frame early (the start of
                 // a word is often quieter than the network notices).
@@ -324,9 +341,10 @@ private:
             if (!open) open = steadySound(a, k, gate ? kGateSoundDb : kSoundDb);
             if (!open && hold_ > 0) {
                 // The hold keeps the quiet end of a word. A sudden jump in
-                // level right after it is something new (a keystroke; a new
-                // word was let through above), so it ends the hold at once.
-                if (jumpAt(a) || jumpAt(a + 1)) {
+                // level later than the word's own last sound is something new
+                // (a keystroke; a new word was let through above), so it ends
+                // the hold at once.
+                if ((jumpAt(a) && !endsWord(a)) || (jumpAt(a + 1) && !endsWord(a + 1))) {
                     hold_ = 0;
                     fast = true;
                 } else {
@@ -338,6 +356,11 @@ private:
         const float target = open ? 1.0f : dbToGain(depthDb);
         const float coeff = target > gateGain_ ? attack48_ : fast ? fastRelease48_ : release48_;
         float g = gateGain_;
+        if (std::fabs(g - target) < 1e-7f) { // settled
+            std::fill_n(curve, kFrame, target);
+            gateGain_ = target;
+            return;
+        }
         for (int i = 0; i < kFrame; ++i) {
             g = target + coeff * (g - target);
             curve[i] = g;
@@ -368,6 +391,15 @@ private:
         return true;
     }
 
+    // A jump at frame i that can be the last sound of the word before it.
+    bool endsWord(int64_t i) const {
+        if (i - lastVoice_ > kBurstFrames) return false;
+        const int64_t k = frames_[0] - 1; // the newest
+        float word = -120.0f;
+        for (int64_t j = std::max<int64_t>({0, k - kHist + 1, i - 25}); j < i; ++j) word = std::max(word, levelHist_[j % kHist]);
+        return std::max(levelHist_[i % kHist], i < k ? levelHist_[(i + 1) % kHist] : -120.0f) < word;
+    }
+
     // Frame i is 10 dB or more louder than the two before it.
     bool jumpAt(int64_t i) const {
         const int64_t k = frames_[0] - 1;
@@ -393,6 +425,7 @@ private:
     const float release48_ = timeToCoeff(48000.0, 0.040); // closing: 40 ms
     const float fastRelease48_ = timeToCoeff(48000.0, 0.003); // before a keystroke
     int hold_ = 0;
+    int64_t lastVoice_ = -kHist; // the last frame of speech
 };
 
 } // namespace

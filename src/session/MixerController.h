@@ -20,6 +20,7 @@
 #include "core/SoundboardSource.h"
 #include "session/DeviceBackend.h"
 #include "session/Session.h"
+#include "session/Voices.h"
 
 namespace echo {
 
@@ -108,8 +109,9 @@ public:
     bool microphonesMuted();
     void setMicrophonesMuted(bool muted);
     // One-time upgrades of sessions saved by older versions. Call after
-    // loading a session (replaceSession calls it).
-    void migrateSession();
+    // loading a session (replaceSession calls it). `find` knows the user's own
+    // voices, too; without it only Echo's are looked up.
+    void migrateSession(const PresetFinder& find = {});
 
     // ---- devices ----
     // How long a device may take to open before it counts as failed (tests).
@@ -162,7 +164,7 @@ public:
     // audio when inputs/outputs or the audio format change.
     void resetSettings(const ResetParts& parts);
     // Replaces the whole session (e.g. after loading a file). Restarts audio.
-    void replaceSession(Session s);
+    void replaceSession(Session s, const PresetFinder& find = {});
     // Prepares runtime objects of every strip/bus/effect for the current format.
     void prepareAll();
 

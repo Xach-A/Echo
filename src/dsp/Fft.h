@@ -1,5 +1,7 @@
-// Real FFT (power-of-two sizes) built on an iterative radix-2 complex FFT
-// of half size. prepare() allocates; forward()/inverse() are real-time safe.
+// Real FFT for even sizes whose half has no prime factors above 5 (powers of
+// two are fastest), built on a complex FFT of half the size: Stockham passes,
+// four butterflies at a time. prepare() allocates; forward()/inverse() are
+// real-time safe.
 #pragma once
 
 #include <vector>
@@ -17,15 +19,25 @@ public:
     // so that inverse(forward(x)) == x.
     void inverse(const float* in, float* out);
 
+    // The same with the caller's work memory (2 * size() floats), so several
+    // threads can share one plan.
+    void forward(const float* in, float* out, float* work) const;
+    void inverse(const float* in, float* out, float* work) const;
+
 private:
-    void complexFft(float* data, bool inverse);
+    // One pass over all data: splits transforms of `length` into `radix`
+    // shorter ones.
+    struct Pass {
+        int radix = 4, length = 0, stride = 0;
+        std::vector<float> w; // turns: for k = 1 .. radix-1, all p: re, then im
+    };
+    void transform(float*& re, float*& im, float*& re2, float*& im2) const;
 
     int n_ = 0;
     int half_ = 0;
-    std::vector<int> bitrev_;
-    std::vector<float> twiddle_;  // half_/2 complex
-    std::vector<float> post_;     // n/2+1 complex: exp(-2 pi i k / n)
-    std::vector<float> work_;     // half_ complex
+    std::vector<Pass> passes_;
+    std::vector<float> postRe_, postIm_; // exp(-2 pi i k / n), k <= n/4
+    std::vector<float> work_;
 };
 
 // Hann window of length n (periodic if `periodic`).

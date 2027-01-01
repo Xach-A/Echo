@@ -42,6 +42,7 @@ public:
     //   pitchf float [1, frames]          pitch in Hz (0 = unvoiced)
     //   rnd    float [1, inter, frames]   standard normal noise (latent)
     //   noise  float [1, frames*hop]      standard normal noise (source)
+    //   phase  float [1, 1, 1]            of the pitch where the block starts, in turns
     // Output: audio float [1, frames*hop] at info().sampleRate.
     //
     // With `decodeFrames` (0 = all), only the newest frames become audio, as
@@ -51,7 +52,11 @@ public:
     // the newest; so a long context costs little. Then rnd is
     // [1, inter, flowFrames(frames, decodeFrames)], noise [1, decodeFrames*hop]
     // and the output [1, decodeFrames*hop]: the newest audio.
-    bool buildGenerator(int frames, int speaker, std::vector<uint8_t>& out, std::string* error, int decodeFrames = 0) const;
+    //
+    // `half`: calculates in half precision inside (for graphics cards), all
+    // but the phase of the pitch.
+    bool buildGenerator(int frames, int speaker, std::vector<uint8_t>& out, std::string* error, int decodeFrames = 0,
+                        bool half = false) const;
     static constexpr int kFlowReach = 24;
     static int flowFrames(int frames, int decodeFrames) {
         if (decodeFrames <= 0 || decodeFrames >= frames) return frames;

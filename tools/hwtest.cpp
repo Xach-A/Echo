@@ -24,6 +24,9 @@
 //                                 effects -> cable -> recording side; level and distortion against
 //                                 the offline result, peak, glitches, clicks when switching it
 //                                 off and on. Audio stays in memory only.
+//   echo_hwtest girlvoice <recording.wav> [sec] [voice file]  the realistic Girl Voice in real time:
+//                                 the recording as the microphone, the default output (silent) as the
+//                                 clock; delay, level, gaps, glitches. Audio stays in memory only.
 //   echo_hwtest soundboard        built-in sounds through the soundboard input -> cable ->
 //                                 recording side: level, shape, latency, glitches (memory only)
 //   echo_hwtest hotkeys           push to talk / mute keys through Windows' real key state:
@@ -57,6 +60,7 @@
 #include "ai/FaissIndex.h"
 #include "ai/OnnxGraph.h"
 #include "ai/AiVoiceEffect.h"
+#include "ai/GirlVoiceEffect.h"
 #include "ai/OrtSession.h"
 #include "ai/RvcVoice.h"
 #include "ai/RvcModel.h"
@@ -751,6 +755,139 @@ void cmdVoice(DeviceManager& dm, const std::string& presetName, double seconds) 
                     switchStep <= steadyStep * 1.25f && ren->stats.underruns.load() == 0 &&
                     cap->stats.discontinuities.load() == 0;
     result(what.c_str(), ok ? 1 : -1, buf);
+}
+
+// Somebody talking into a microphone: a recording, over and over.
+class RecordingSource final : public SourceRuntime {
+public:
+    explicit RecordingSource(std::vector<float> x) : x_(std::move(x)) { channels_ = 1; }
+    void pull(int frames) override {
+        state = static_cast<int>(SourceState::Running);
+        for (int i = 0; i < frames; ++i, at_ = (at_ + 1) % x_.size()) channelMut(0)[i] = playing ? x_[at_] : 0.0f;
+        if (!playing) at_ = 0;
+    }
+    std::atomic<bool> playing{false};
+
+private:
+    std::vector<float> x_;
+    size_t at_ = 0;
+};
+
+// The realistic Girl Voice as a user has it: the whole engine in real time,
+// the ready-made voice on a microphone's strip, the default output as the
+// clock (nothing is played there). What the others would hear is compared with
+// the recording: how late it is, how loud, and whether a word is missing.
+void cmdGirlVoice(DeviceManager& dm, const std::wstring& inWav, double seconds, const std::wstring& voiceFile) {
+    using ai::GirlVoiceEffect;
+    const char* what = "Girl Voice, realistic, in the whole engine";
+    if (!voiceFile.empty()) GirlVoiceEffect::useForTesting(voiceFile, L"", false);
+    constexpr int kSr = 48000, kBlock = 480;
+    WavData w;
+    std::string err;
+    if (!readWav(inWav, w, &err)) return result(what, -1, "can't read the recording: " + err);
+    std::vector<float> said(w.samples.size() / w.channels);
+    for (size_t i = 0; i < said.size(); ++i) said[i] = w.samples[i * w.channels];
+    if (w.sampleRate != kSr) said = resampleOffline(said, 1, w.sampleRate, kSr);
+    std::vector<std::shared_ptr<Effect>> chain;
+    for (const auto& p : factoryChainPresets())
+        if (p.name == "Girl Voice") chain = chainFromJson(p.chain, nullptr);
+    auto* girl = chain.empty() ? nullptr : dynamic_cast<GirlVoiceEffect*>(chain[0].get());
+    StreamOptions po;
+    po.deviceId = fromUtf8(dm.defaultDeviceId(Flow::Render));
+    po.label = "default output (clock, silent)";
+    auto phones = WasapiRender::open(po, &err);
+    if (!girl || !phones || said.empty()) return result(what, phones ? -1 : 0, "no voice, or no output: " + err);
+
+    EngineRig rig(kSr, kBlock);
+    for (auto& e : chain) {
+        e->prepare(kSr, kBlock);
+        rig.keep.push_back(e);
+    }
+    auto mic = std::make_shared<RecordingSource>(said);
+    StripRuntime* voice = rig.addStrip(rig.addSource(mic));
+    voice->chanCount = 1;
+    for (auto& e : chain) rig.g->strips[0].chain.fx[rig.g->strips[0].chain.count++] = e.get();
+    auto clock = std::make_shared<DeviceRenderSink>(phones);
+    rig.g->masterSink = rig.addSink(clock);
+    clock->setMaster(true, rig.engine.wakeTarget());
+    auto heard = std::make_shared<MemorySink>(static_cast<size_t>(kSr * (seconds + 90.0)));
+    const int kHeard = rig.addSink(heard);
+    rig.addBus(rig.g->masterSink);
+    rig.addBus(kHeard);
+    voice->sends[1].enabled = true;
+    const auto t0 = std::chrono::steady_clock::now();
+    const auto since = [&] { return std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count(); };
+    rig.go();
+    while (girl->state() == GirlVoiceEffect::State::Loading && since() < 60.0)
+        std::this_thread::sleep_for(std::chrono::milliseconds(20));
+    if (girl->state() != GirlVoiceEffect::State::Running)
+        return result(what, 0, "the realistic voice isn't there (download it in Echo, or name its file): " + girl->problem());
+    const double loaded = since();
+    std::printf("ready after %.1f s; now %.0f s of speech (not audible)...\n", loaded, seconds);
+    auto& stats = rig.engine.stats();
+    const uint64_t late0 = stats.lateBlocks, stall0 = stats.deviceStalls;
+    stats.cpuPeak = 0.0f;
+    const size_t from = heard->written() / kBlock * kBlock;
+    mic->playing = true;
+    float peakLoad = 0.0f, most = 0.0f;
+    double longest = 0.0;
+    int elsewhere = 0;
+    for (const double end = since() + seconds; since() < end;) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(50));
+        peakLoad = std::max(peakLoad, static_cast<float>(girl->load()));
+        longest = std::max(longest, girl->delay());
+        most = std::max(most, stats.cpuPeak.load());
+        elsewhere += girl->state() != GirlVoiceEffect::State::Running;
+    }
+    rig.engine.stop();
+
+    // Levels of 10 ms: what was said against what was heard.
+    const auto levels = [&](const auto& at, size_t n) {
+        std::vector<float> v(n / kBlock);
+        for (size_t k = 0; k < v.size(); ++k) {
+            double e = 1e-12;
+            for (size_t i = 0; i < kBlock; ++i) e += static_cast<double>(at(k * kBlock + i)) * at(k * kBlock + i);
+            v[k] = static_cast<float>(10.0 * std::log10(e / kBlock));
+        }
+        return v;
+    };
+    const auto& out = heard->leftData();
+    const size_t n = std::min(heard->written(), out.size()) - from;
+    const std::vector<float> in = levels([&](size_t i) { return said[i % said.size()]; }, n);
+    const std::vector<float> got = levels([&](size_t i) { return out[from + i]; }, n);
+    size_t shift = 0;
+    double best = -1e9;
+    for (size_t s = 0; s < 150 && s + 100 < in.size(); ++s) {
+        double sum = 0.0;
+        for (size_t k = 0; k + s < got.size(); ++k) sum += std::max(-60.0f, in[k]) * std::max(-60.0f, got[k + s]);
+        // (Both are loud and quiet at the same moments only at the right shift.)
+        double a = 0.0, b = 0.0;
+        const double m = static_cast<double>(got.size() - s);
+        for (size_t k = 0; k + s < got.size(); ++k) a += std::max(-60.0f, in[k]), b += std::max(-60.0f, got[k + s]);
+        if (const double r = (sum - a * b / m) / m; r > best) best = r, shift = s;
+    }
+    // A hole: he speaks clearly for 60 ms, and nothing is heard of it.
+    int holes = 0;
+    double eIn = 0.0, eOut = 0.0;
+    for (size_t k = 3; k + shift + 3 < got.size(); ++k) {
+        eIn += std::pow(10.0, in[k] / 10.0), eOut += std::pow(10.0, got[k + shift] / 10.0);
+        bool loud = true, silent = true;
+        for (size_t j = k - 3; j <= k + 3; ++j) loud = loud && in[j] > -35.0f, silent = silent && got[j + shift] < -65.0f;
+        holes += loud && silent;
+    }
+    float pk = 0.0f;
+    for (size_t i = from; i < from + n; ++i) pk = std::max(pk, std::fabs(out[i]));
+    char buf[700];
+    std::snprintf(buf, sizeof(buf),
+                  "%.0f s: heard %.2f s after it was said (Echo's own figure %.2f, at most %.2f s), %.1f dB against the "
+                  "recording, peak %.1f dBFS; %d words missing, %llu samples said by the quick voice, %.1f s in another "
+                  "state; the card needs %.0f %% of a piece's time (at most %.0f %%); engine: longest block %.0f %% of its "
+                  "time, %llu late, %llu stalls, %llu gaps at the output",
+                  seconds, 0.01 * static_cast<double>(shift), girl->delay(), longest, 10.0 * std::log10(eOut / eIn), gainToDb(pk),
+                  holes, (unsigned long long)girl->missed(), 0.05 * elsewhere, girl->load() * 100.0, peakLoad * 100.0f,
+                  most * 100.0f, (unsigned long long)(stats.lateBlocks - late0), (unsigned long long)(stats.deviceStalls - stall0),
+                  (unsigned long long)phones->stats.underruns.load());
+    result(what, holes == 0 && girl->missed() == 0 && elsewhere == 0 && stats.lateBlocks == late0 && phones->stats.underruns == 0 ? 1 : -1, buf);
 }
 
 // App capture under load, like capturing Chrome while a game runs: this
@@ -1573,6 +1710,7 @@ int presetRender(const std::string& name, const std::wstring& inWav, const std::
     ChainSnap snap;
     for (auto& e : chain) {
         e->prepare(48000.0, 480);
+        e->setOffline(true);
         snap.fx[snap.count++] = e.get();
     }
     ChainRunner runner;
@@ -1615,6 +1753,7 @@ int fxRender(const std::string& type, const std::wstring& inWav, const std::wstr
         return 1;
     }
     fx->prepare(48000.0, 480);
+    fx->setOffline(true);
     for (const auto& kv : settings) {
         const auto eq = kv.find('=');
         if (eq == std::string::npos || fx->paramIndex(kv.substr(0, eq)) < 0) {
@@ -1813,7 +1952,7 @@ int rvcTime(const std::wstring& modelDir, const std::wstring& inWav, int ctxMs, 
 // quality: 0 Fastest .. 4 Smoothest; gpu: DirectML if available; plan (when
 // given): chunk, context, crossfade and lookahead in ms instead of quality's.
 int rvcConvert(const std::wstring& modelDir, const std::wstring& inWav, const std::wstring& outWav, float pitch, float index,
-               int quality, bool gpu, const ai::StreamPlan* plan) {
+               int quality, bool gpu, const ai::StreamPlan* plan, bool fast) {
     WavData w;
     std::string err;
     if (!readWav(inWav, w, &err) || w.channels < 1) {
@@ -1836,35 +1975,43 @@ int rvcConvert(const std::wstring& modelDir, const std::wstring& inWav, const st
     fx->setParam("index", index);
     fx->setParam("response", static_cast<float>(quality));
     if (plan) ai->setStreamPlanForTesting(*plan);
-    const ai::StreamPlan p = plan ? *plan : ai::rvcStreamPlan(quality);
+    const ai::StreamPlan p = plan ? *plan : ai::rvcStreamPlan(quality, gpu);
     std::printf("quality %d: chunk %d, context %d, crossfade %d, lookahead %d ms\n", quality, p.chunkMs, p.contextMs, p.crossfadeMs,
                 p.lookaheadMs);
     const double t0 = monotonicSeconds();
     ai->setModel(m, gpu);
     while (ai->status() == ai::AiStatus::Loading && monotonicSeconds() - t0 < 120.0) Sleep(20);
-    std::printf("%s (%.1f s to load; context %d ms)\n", ai->statusText().c_str(), monotonicSeconds() - t0, ai->contextMs.load());
+    std::printf("%s (%.1f s to load; context %d ms, pieces %d ms)\n", ai->statusText().c_str(), monotonicSeconds() - t0,
+                ai->contextMs.load(), ai->pieceMs.load());
     if (ai->status() != ai::AiStatus::Running) return 1;
+    fx->setOffline(fast);
     std::vector<float> y(x.size() + 48000 * 3, 0.0f); // room for the effect's delay
     std::copy(x.begin(), x.end(), y.begin());
+    std::vector<float> out(y.size(), 0.0f);
     const double t1 = monotonicSeconds();
+    int least = 1 << 30, most = 0;
     for (size_t pos = 0; pos + 480 <= y.size(); pos += 480) {
         float* ch[2] = {y.data() + pos, nullptr};
+        const int lat = fx->latencySamples(); // it may change while the voice is quiet
         fx->process(ch, 1, 480);
+        for (size_t i = pos; i < pos + 480; ++i)
+            if (i >= static_cast<size_t>(lat)) out[i - static_cast<size_t>(lat)] = y[i];
+        if (pos > 48000) least = std::min(least, lat), most = std::max(most, lat);
+        if (fast) continue; // the effect waits for each piece instead
         // Real-time pace: one 10 ms block per 10 ms.
         const double due = t1 + (pos / 480 + 1) * 0.010;
         while (monotonicSeconds() < due) Sleep(1);
     }
-    const int lat = fx->latencySamples();
-    std::vector<float> out(y.begin() + lat, y.begin() + lat + static_cast<long>(x.size()));
+    out.resize(x.size());
     WavWriter ww;
     if (!ww.open(outWav, 48000, 1, 16) || !ww.write(out.data(), out.size())) {
         std::printf("can't write the output\n");
         return 1;
     }
     ww.close();
-    std::printf("%.1f s converted; latency %.0f ms; inference %.1f ms per block (real-time factor %.2f); fallbacks to dry %.2f s, "
+    std::printf("%.1f s converted; latency %.0f-%.0f ms; inference %.1f ms per block (real-time factor %.2f); fallbacks to dry %.2f s, "
                 "skipped %.2f s\n",
-                x.size() / 48000.0, lat / 48.0, ai->inferenceMs.load(), ai->realtimeFactor.load(), ai->underrunSamples.load() / 48000.0,
+                x.size() / 48000.0, least / 48.0, most / 48.0, ai->inferenceMs.load(), ai->realtimeFactor.load(), ai->underrunSamples.load() / 48000.0,
                 ai->skippedSamples.load() / 48000.0);
     return 0;
 }
@@ -2180,12 +2327,14 @@ int rvcRun(const std::wstring& pth, const std::wstring& dir) {
         return 1;
     }
     const double t2 = monotonicSeconds();
+    const float phase = 0.0f;
     std::vector<ai::OrtGraphSession::Input> in = {
         {"phone", ai::OnnxType::Float, {1, T, I.embDim}, phone.data()},
         {"pitch", ai::OnnxType::Int64, {1, T}, pitch.data()},
         {"pitchf", ai::OnnxType::Float, {1, T}, pitchf.data()},
         {"rnd", ai::OnnxType::Float, {1, I.inter, T}, rnd.data()},
         {"noise", ai::OnnxType::Float, {1, static_cast<int64_t>(T) * I.hop}, noise.data()},
+        {"phase", ai::OnnxType::Float, {1, 1, 1}, &phase},
     };
     std::vector<std::vector<float>> out;
     if (!session.run(in, {"audio"}, out, &err)) {
@@ -2559,6 +2708,7 @@ void cmdSoundboard(DeviceManager& dm) {
 
 int wmain(int argc, wchar_t** argv) {
     SetConsoleOutputCP(CP_UTF8);
+    const ai::GirlVoiceThreads endsLast;
     if (argc > 2 && std::wstring(argv[1]) == L"export-presets") return exportPresets(argv[2]);
     if (argc > 4 && std::wstring(argv[1]) == L"preset-render") return presetRender(wideToUtf8(argv[2]), argv[3], argv[4]);
     if (argc > 4 && std::wstring(argv[1]) == L"fx-render") {
@@ -2588,7 +2738,7 @@ int wmain(int argc, wchar_t** argv) {
         if (argc > 12) plan = ai::StreamPlan{_wtoi(argv[9]), _wtoi(argv[10]), _wtoi(argv[11]), _wtoi(argv[12])};
         return rvcConvert(argv[2], argv[3], argv[4], argc > 5 ? static_cast<float>(_wtof(argv[5])) : 0.0f,
                           argc > 6 ? static_cast<float>(_wtof(argv[6])) : 50.0f, argc > 7 ? _wtoi(argv[7]) : 2,
-                          argc > 8 && _wtoi(argv[8]) != 0, argc > 12 ? &plan : nullptr);
+                          argc > 8 && _wtoi(argv[8]) != 0, argc > 12 ? &plan : nullptr, argc > 13);
     }
     if (argc > 3 && std::wstring(argv[1]) == L"contentvec-run") return contentVecRun(argv[2], argv[3], argc > 4 ? _wtoi(argv[4]) : 12);
     std::wstring cmd = argc > 1 ? argv[1] : L"list";
@@ -2619,6 +2769,8 @@ int wmain(int argc, wchar_t** argv) {
     if (cmd == L"denoise") cmdDenoise(dm, argc > 2 ? _wtof(argv[2]) : 10.0);
     if (cmd == L"voice")
         cmdVoice(dm, argc > 2 ? wideToUtf8(argv[2]) : std::string("Pain"), std::max(12.0, argc > 3 ? _wtof(argv[3]) : 12.0));
+    if (cmd == L"girlvoice" && argc > 2)
+        cmdGirlVoice(dm, argv[2], argc > 3 ? std::max(5.0, _wtof(argv[3])) : 60.0, argc > 4 ? std::wstring(argv[4]) : std::wstring());
     if (cmd == L"hotkeys") cmdHotkeys();
     if (cmd == L"soundboard") cmdSoundboard(dm);
     std::printf("\nSummary: %d passed, %d failed, %d skipped\n", g_pass, g_fail, g_skip);

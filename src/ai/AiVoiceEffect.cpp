@@ -36,6 +36,7 @@ const ParamInfo kAiParams[] = {
 constexpr int kQualitySteps = 5;
 constexpr int kSearchMs = 10; // how far a new piece may shift to line up with the last
 constexpr int kDecodeMarginMs = 60; // made before the piece too, so it isn't at the vocoder's edge
+constexpr int kLeastContextMs = 400, kLongestPieceMs = 300; // for slow PCs
 ECHO_EFFECT_INFO(kAiInfo, "ai_voice", "AI Voice Conversion", "AI",
                  "Runs a voice model you added (RVC or ONNX) off the audio thread.", kAiParams, false);
 } // namespace
@@ -44,14 +45,27 @@ void registerAiEffects(EffectRegistry& r) { registerEffect<ai::AiVoiceEffect>(r,
 
 namespace ai {
 
+namespace {
+// Below this nobody speaks: noise removal leaves less, and a voice made from
+// room noise is only more noise. A pause this long past the end of the piece
+// being made lets the last word ring out.
+constexpr float kQuiet = 0.001f;
+constexpr int kRingOutMs = 150;
+// A graphics card that converts a piece in this time gets short pieces.
+constexpr double kFastRunSec = 0.024;
+// So does one that is only busy: with a game in front of it, Windows leaves a
+// voice about a seventh of the card. Its pieces get longer then. Being able to
+// makes a run about 3 % longer on a fast card, a longer piece hardly more.
+constexpr int kLongestLiveMs = 240;
+constexpr double kTooBusy = 0.75; // of the longest piece's time
+} // namespace
 
 AiVoiceEffect::AiVoiceEffect() : Effect(kAiInfo) {
-    inRing_.allocate(48000 * 8);
-    outRing_.allocate(48000 * 8);
 }
 
 AiVoiceEffect::~AiVoiceEffect() {
     stop_ = true;
+    stream_.wake();
     if (worker_.joinable()) worker_.join();
 }
 
@@ -76,6 +90,7 @@ void AiVoiceEffect::select(const ModelManifest& m, bool preferGpu, bool gpuAuto)
     }
     setStatus(AiStatus::Loading, "Loading " + m.name + "...");
     modelDirty_ = true;
+    stream_.wake();
     if (!worker_.joinable()) worker_ = std::thread(&AiVoiceEffect::workerMain, this);
 }
 
@@ -91,6 +106,7 @@ void AiVoiceEffect::setPreferGpu(bool gpu) {
     if (reload) {
         setStatus(AiStatus::Loading, "Loading " + modelName() + "...");
         modelDirty_ = true;
+        stream_.wake();
     }
 }
 
@@ -108,6 +124,7 @@ void AiVoiceEffect::clearModel() {
         modelId_.clear();
     }
     modelDirty_ = true;
+    stream_.wake();
     if (!worker_.joinable()) setStatus(AiStatus::NoModel, "No model selected");
 }
 
@@ -158,15 +175,31 @@ void AiVoiceEffect::setStatus(AiStatus s, const std::string& text) {
     vis[0].store(static_cast<float>(s), std::memory_order_relaxed);
 }
 
-int AiVoiceEffect::latencySamples() const { return active_.load() ? latency_ : 0; }
+int AiVoiceEffect::latencySamples() const { return stream_.latency(); }
+
+double AiVoiceEffect::delayWith(int quality) const {
+    const bool running = status() == AiStatus::Running && stream_.running();
+    if (running && loadedQuality.load() == quality) return latencySamples() / sr_;
+    const bool fast = prefersGpu() && fastCard_.load();
+    StreamPlan plan = rvcStreamPlan(quality, fast);
+    double room = plan.chunkMs * 0.00025 + 0.06;
+    if (running) {
+        room = stream_.room();
+        // A slow PC needs pieces of this length with the other steps too.
+        const int now = loadedQuality.load(), piece = pieceMs.load();
+        if (now >= 0 && piece > rvcStreamPlan(now, fast).chunkMs) plan.chunkMs = std::max(plan.chunkMs, piece);
+    }
+    return plan.chunkMs * 0.001 + room + (std::min(plan.crossfadeMs, plan.chunkMs / 2) + plan.lookaheadMs + kSearchMs / 2) * 0.001;
+}
 
 void AiVoiceEffect::onPrepare() {
-    maxDryDelay_ = static_cast<int>(sr_ * 2.5);
-    for (int c = 0; c < 2; ++c) {
-        dryDelay_[c].prepare(maxDryDelay_, maxBlock_);
-        dry_[c].assign(maxBlock_, 0.0f);
+    if (const double was = rate_.exchange(sr_); was != sr_ && worker_.joinable()) {
+        stream_.stop(); // (at the old rate it would speak lower or higher)
+        modelDirty_ = true;
+        stream_.wake();
     }
-    mono_.assign(static_cast<size_t>(maxBlock_) * 2, 0.0f);
+    stream_.prepare(sr_, maxBlock_);
+    mono_.assign(static_cast<size_t>(maxBlock_), 0.0f);
     // Re-select the model saved with the session (the user chose it before).
     if (!restoreId_.empty()) {
         const std::string id = restoreId_;
@@ -180,155 +213,152 @@ void AiVoiceEffect::onPrepare() {
     }
 }
 
-void AiVoiceEffect::onReset() {
-    syncRequest_.fetch_add(1);
-    inCount_ = 0;
-    readIndex_ = 0;
-    wetGain_ = 0.0f;
-    outRing_.skip(outRing_.readAvailable());
-    for (auto& d : dryDelay_) d.reset();
-}
-
 void AiVoiceEffect::processImpl(float* const* ch, int numCh, int n) {
-    const bool active = active_.load(std::memory_order_acquire);
-    if (!active) {
-        lastActive_ = false;
-        return; // no model: transparent, no added latency
-    }
-    const int wantLatency = std::min(std::max(static_cast<int>(p(2) * 0.001 * sr_), minLatency_.load()),
-                                     maxDryDelay_ - 1);
-    if (!lastActive_ || wantLatency != latency_) {
-        // (Re)start the stream alignment (no allocation here).
-        latency_ = wantLatency;
-        latencyPub_.store(latency_, std::memory_order_relaxed);
-        for (auto& d : dryDelay_) d.setDelay(latency_, maxBlock_);
-        onReset();
-        lastActive_ = true;
-    }
-    for (int c = 0; c < numCh; ++c) dryDelay_[c].process(ch[c], dry_[c].data(), n);
-    const bool synced = syncAck_.load(std::memory_order_acquire) == syncRequest_.load(std::memory_order_relaxed);
-    float* mono = mono_.data();
-    float* wet = mono_.data() + maxBlock_;
-    if (synced) {
-        for (int i = 0; i < n; ++i) {
-            float m = 0.0f;
-            for (int c = 0; c < numCh; ++c) m += ch[c][i];
-            mono[i] = m / static_cast<float>(numCh);
-        }
-        if (inRing_.writeAvailable() >= static_cast<size_t>(n)) inRing_.write(mono, n);
-    }
-    // Wet samples needed for this block: stream indices [w0, w0 + n).
-    const int offset = wetOffset_.load(std::memory_order_relaxed);
-    const int64_t w0 = static_cast<int64_t>(inCount_) - latency_ + offset;
-    if (synced) inCount_ += static_cast<uint64_t>(n);
-    int have = 0, firstWet = 0;
-    if (synced && w0 + n > 0) {
-        const int64_t start = std::max<int64_t>(w0, 0);
-        firstWet = static_cast<int>(start - w0);
-        size_t avail = outRing_.readAvailable();
-        if (static_cast<int64_t>(readIndex_) < start) {
-            const size_t skip = std::min<size_t>(avail, static_cast<size_t>(start - static_cast<int64_t>(readIndex_)));
-            outRing_.skip(skip);
-            readIndex_ += skip;
-            avail -= skip;
-        }
-        if (static_cast<int64_t>(readIndex_) == start) {
-            have = static_cast<int>(std::min<size_t>(avail, static_cast<size_t>(n - firstWet)));
-            outRing_.read(wet + firstWet, static_cast<size_t>(have));
-            readIndex_ += static_cast<uint64_t>(have);
-        }
-        const int missing = (n - firstWet) - have;
-        if (missing > 0) underrunSamples.fetch_add(static_cast<uint64_t>(missing), std::memory_order_relaxed);
-    }
-    const float mix = p(1) / 100.0f;
-    const float step = 1.0f / static_cast<float>(sr_ * 0.01);
-    int skipped = 0;
-    for (int i = 0; i < n; ++i) {
-        // NaN marks audio the overloaded worker skipped: fall back to dry.
-        bool haveWet = i >= firstWet && i < firstWet + have;
-        if (haveWet && !(wet[i] == wet[i])) {
-            haveWet = false;
-            ++skipped;
-        }
-        const float target = haveWet ? mix : 0.0f;
-        wetGain_ = target > wetGain_ ? std::min(target, wetGain_ + step) : std::max(target, wetGain_ - step);
-        const float w = haveWet ? wet[i] : 0.0f;
-        for (int c = 0; c < numCh; ++c) ch[c][i] = dry_[c][i] * (1.0f - wetGain_) + w * wetGain_;
-    }
-    if (skipped > 0) underrunSamples.fetch_add(static_cast<uint64_t>(skipped), std::memory_order_relaxed);
-}
-
-int solaOffset(const std::vector<float>& wav, const std::vector<float>& tail, int search) {
-    const int n = static_cast<int>(tail.size()), mid = search / 2;
-    double eTail = 0.0;
-    for (float v : tail) eTail += static_cast<double>(v) * v;
-    if (eTail < 1e-9) return mid;
-    int bestOff = mid;
-    double best = -1e30;
-    for (int o = 0; o <= search; ++o) {
-        double num = 0.0, e = 0.0;
-        for (int k = 0; k < n; ++k) {
-            const double w = wav[static_cast<size_t>(o + k)];
-            num += w * tail[static_cast<size_t>(k)];
-            e += w * w;
-        }
-        const double score = num / std::sqrt(e * eTail + 1e-12) - 0.05 * std::abs(o - mid) / std::max(1, mid);
-        if (score > best) best = score, bestOff = o;
-    }
-    return bestOff;
+    for (int i = 0; i < n; ++i) mono_[static_cast<size_t>(i)] = numCh > 1 ? 0.5f * (ch[0][i] + ch[1][i]) : ch[0][i];
+    stream_.process(mono_.data(), ch, numCh, n, 0, p(1) / 100.0f, static_cast<int>(p(2) * 0.001 * sr_));
 }
 
 namespace {
 
-// Time one run of a loaded voice on a voice-like buzz (silence would skip the
-// pitch tracking), after a warm-up run: graphics cards are slow the first time.
-double timeRuns(VoiceConverter& v, int samples, int sampleRate) {
+// How long one run takes on average, and whether they all take about the
+// same: on a card that is busy with a game some take far longer than others.
+struct RunTime {
+    double seconds = 0.0;
+    bool steady = true;
+};
+
+// Time a loaded voice on a voice-like buzz (silence would skip the pitch
+// tracking), after a warm-up run: graphics cards are slow the first time. Two
+// runs will do; on a `card` that turns out slower than most, more, with pauses
+// of all lengths before them. (Back to back they fall into step with a game's
+// pictures, each as slow as the last, and look like a slow card's.)
+RunTime timeRuns(VoiceConverter& v, int samples, int sampleRate, bool card) {
     std::vector<float> in(static_cast<size_t>(samples), 0.0f), out;
     for (size_t i = 0; i < in.size(); ++i)
         for (int h = 1; h <= 8; ++h)
             in[i] += 0.1f / h * static_cast<float>(std::sin(2.0 * 3.14159265358979 * 140.0 * h * static_cast<double>(i) / sampleRate));
     std::string err;
     v.run(in.data(), samples, 0.0f, out, &err);
-    double total = 0.0;
-    for (int i = 0; i < 2; ++i) {
+    double total = 0.0, least = 1e9, longest = 0.0;
+    for (int n = 1;; ++n) {
+        if (n > 2 && card) std::this_thread::sleep_for(std::chrono::milliseconds(n * 7 % 17));
         const auto t0 = std::chrono::steady_clock::now();
         v.run(in.data(), samples, 0.0f, out, &err);
-        total += std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
+        const double took = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
+        total += took;
+        least = std::min(least, took);
+        longest = std::max(longest, took);
+        const bool same = longest < 1.15 * least;
+        if (n >= 12 || (n >= 2 && (!card || longest < kFastRunSec)) || (n >= 7 && same)) return {total / n, same || longest < kFastRunSec};
     }
-    return total / 2.0;
 }
 
 } // namespace
 
-StreamPlan rvcStreamPlan(int quality) {
+StreamPlan rvcStreamPlan(int quality, bool fastCard) {
     // chunk, context, crossfade, lookahead. Measured (docs/AI_VOICE.md): 2 s
     // of context sounded best, also right after a pause (longer is worse
-    // after one); shorter pieces cost little with it; lookahead a little.
+    // after one); shorter pieces cost little with it. Lookahead is worth more
+    // than a long crossfade: the pieces fit together (RvcVoice::setAdvance).
     static const StreamPlan kPlans[kQualitySteps] = {
-        {80, 2000, 20, 0}, {100, 2000, 30, 0}, {120, 2000, 40, 20}, {150, 2000, 40, 60}, {200, 2000, 50, 100}};
-    return kPlans[std::clamp(quality, 0, kQualitySteps - 1)];
+        {80, 2000, 20, 0, 0}, {100, 2000, 20, 10, 0}, {120, 2000, 20, 40, 0}, {150, 2000, 20, 80, 0}, {200, 2000, 20, 130, 0}};
+    static const StreamPlan kFast[kQualitySteps] = {{40, 2000, 20, 40, kLongestLiveMs},
+                                                    {60, 2000, 20, 40, kLongestLiveMs},
+                                                    {80, 2000, 20, 60, kLongestLiveMs},
+                                                    {80, 2000, 20, 110, kLongestLiveMs},
+                                                    {200, 2000, 20, 130, kLongestLiveMs}};
+    return (fastCard ? kFast : kPlans)[std::clamp(quality, 0, kQualitySteps - 1)];
+}
+
+bool refitStreamPlan(StreamPlan& plan, double runSec, double featureSec) {
+    // Fits when it adds no delay (see PieceStream::setPiece) or, on a slower
+    // PC, when it still takes at most 55 % of the time.
+    const double budget = std::max((plan.chunkMs * 0.00025 + 0.03) / 1.5, plan.chunkMs * 0.00055);
+    if (runSec <= budget) return false;
+    const int edge = plan.crossfadeMs + kSearchMs + plan.lookaheadMs + kDecodeMarginMs; // made besides the piece
+    const int least = std::max(kLeastContextMs, edge + 100);
+    // The speech features and the pitch grow with the block; the voice network
+    // mostly makes the newest audio.
+    const double features = std::clamp(featureSec, 1e-4, std::max(1e-4, runSec)), voice = std::max(0.0, runSec - features);
+    const double block = plan.contextMs + plan.chunkMs;
+    StreamPlan next = plan;
+    if (plan.contextMs > least) { // aim a little under the budget with what is left for them
+        const double fit = std::max(0.0, budget * 0.9 - voice) / features * block - plan.chunkMs;
+        next.contextMs = std::max(least, std::min(plan.contextMs - 100, static_cast<int>(fit) / 100 * 100));
+    }
+    // It has to keep up, with something to spare: a run may take 75 % of its
+    // piece. Longer pieces make less audio twice (and about half of a run is
+    // the same work for any length).
+    const auto takes = [&](int piece) {
+        return features * (next.contextMs + piece) / block + voice * (0.45 + 0.55 * (piece + edge) / (plan.chunkMs + edge));
+    };
+    if (next.contextMs <= least)
+        while (next.chunkMs < kLongestPieceMs && takes(next.chunkMs) > next.chunkMs * 0.00075) next.chunkMs += 20;
+    if (next.contextMs == plan.contextMs && next.chunkMs == plan.chunkMs) return false;
+    plan = next;
+    return true;
+}
+
+int livePieceMs(const StreamPlan& plan, double runSec, int nowMs) {
+    // Some runs take twice as long as others on a busy card, so they get no
+    // more than 60 % of their piece on average; and a piece gets shorter
+    // again only once there is clearly room for that.
+    static constexpr int kSteps[] = {80, 120, 160, 240};
+    const auto longer = [&](int ms) {
+        for (int s : kSteps)
+            if (s > ms && s <= plan.longestMs) return s;
+        return ms;
+    };
+    const auto shorter = [&](int ms) {
+        int best = plan.chunkMs;
+        for (int s : kSteps)
+            if (s > best && s < ms) best = s;
+        return best;
+    };
+    while (runSec > nowMs * 0.0006 && longer(nowMs) > nowMs) nowMs = longer(nowMs);
+    while (nowMs > plan.chunkMs && runSec < shorter(nowMs) * 0.00045) nowMs = shorter(nowMs);
+    return nowMs;
 }
 
 void AiVoiceEffect::workerMain() {
     std::unique_ptr<VoiceConverter> model;
     ModelManifest m;
     Resampler down, up;
+    StreamPlan plan;
     double ratioDown = 1.0, ratioUp = 1.0;
+    double runSec = 0.0, lastRunSec = 0.0; // seconds a run takes: lately, and the last one
     int chunkEng = 0, ctxModel = 0, xfModel = 0, searchModel = 0, laModel = 0;
     std::vector<float> chunkIn, history, modelIn, modelOut, wav, emitted, tail, fadeIn, tmp, outEng;
     bool haveTail = false;
     bool continuous = false; // the next block follows on from the last
-    uint64_t ack = syncAck_.load();
+    int quiet = 0;           // model samples since the last sound
+    // A little ahead of a game's own threads: a run is short, and late ones
+    // are heard.
+    SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_ABOVE_NORMAL);
     using clock = std::chrono::steady_clock;
     float avgMs = 0.0f;
 
+    // Pieces of this length from now on. The voice always hears as much: what a
+    // longer piece takes is missing from the context.
+    auto setPiece = [&](int ms) {
+        chunkEng = static_cast<int>(rate_.load() * ms / 1000.0);
+        ctxModel = m.sampleRate * (plan.contextMs + plan.chunkMs - ms) / 1000;
+        pieceMs = ms;
+    };
     auto resetStream = [&]() {
-        inRing_.skip(inRing_.readAvailable());
         down.reset();
         up.reset();
         std::fill(history.begin(), history.end(), 0.0f);
         haveTail = false;
         continuous = false;
+        quiet = static_cast<int>(history.size());
+    };
+    auto emit = [&]() { // hands the finished piece over
+        up.push(emitted.data(), static_cast<int>(emitted.size()));
+        const int outN = up.outputAvailable(ratioUp);
+        outEng.resize(static_cast<size_t>(outN));
+        up.pull(outEng.data(), outN, ratioUp);
+        stream_.put(outEng.data(), outN);
     };
     auto qualityParam = [&]() { return std::clamp(static_cast<int>(std::lround(p(4))), 0, kQualitySteps - 1); };
 
@@ -347,11 +377,10 @@ void AiVoiceEffect::workerMain() {
             }
         }
         if (modelDirty_.exchange(false)) {
-            active_ = false;
+            stream_.stop();
             model.reset();
             ModelManifest next;
             bool gpu = false, gpuAuto = false, fixedPlan = false;
-            StreamPlan plan;
             {
                 std::lock_guard<std::mutex> lock(modelMutex_);
                 next = pending_;
@@ -376,48 +405,55 @@ void AiVoiceEffect::workerMain() {
                 std::unique_ptr<VoiceConverter> mdl;
                 std::string err;
                 bool loaded = false;
-                double runSec = 0.0;
+                runSec = lastRunSec = 0.0;
                 if (next.kind == "rvc") {
                     quality = seenQuality = qualityParam();
                     seenAt = clock::now();
-                    if (!fixedPlan) plan = rvcStreamPlan(quality);
-                    // The context shrinks until a run fits in the time the
-                    // plan's delay leaves for it (the voice is rebuilt).
+                    bool shortPieces = gpu && !fixedPlan;
+                    fastCard_ = true;
+                    if (!fixedPlan) plan = rvcStreamPlan(quality, shortPieces);
+                    // The sizes change until the PC keeps up (the voice is
+                    // rebuilt for each).
                     const int sr = next.sampleRate;
-                    const int floorCtx = std::max(400, plan.crossfadeMs + kSearchMs + plan.lookaheadMs + kDecodeMarginMs + 100);
                     for (int attempt = 0;; ++attempt) {
                         auto rvc = std::make_unique<RvcVoice>();
                         // + 10 ms: the resampler hands over a sample more now and then.
                         const int block = sr * (plan.contextMs + plan.chunkMs + 10) / 1000;
-                        const int decode =
-                            sr * (plan.chunkMs + plan.crossfadeMs + kSearchMs + plan.lookaheadMs + kDecodeMarginMs) / 1000;
+                        const int decode = sr *
+                                           (std::max(plan.chunkMs, plan.longestMs) + plan.crossfadeMs + kSearchMs + plan.lookaheadMs +
+                                            kDecodeMarginMs) /
+                                           1000;
                         loaded = rvc->load(next, gpu, block, &err, {}, decode);
                         if (!loaded) break;
-                        runSec = timeRuns(*rvc, block, sr);
-                        // Fits when it adds no delay (see minLatency_) or, on a
-                        // slower PC, when it still takes at most 55 % of the time.
-                        const double budget = std::max((plan.chunkMs * 0.00025 + 0.03) / 1.5, plan.chunkMs * 0.00055);
-                        if (fixedPlan || runSec <= budget || plan.contextMs <= floorCtx || attempt >= 3) {
+                        const RunTime took = timeRuns(*rvc, block, sr, shortPieces);
+                        runSec = took.seconds;
+                        if (shortPieces && runSec > kFastRunSec && !took.steady && runSec < plan.longestMs * 0.001 * kTooBusy) {
+                            ECHO_LOG_INFO("AI voice: %.0f ms per run, the graphics card is busy; pieces of %d ms for now", runSec * 1000.0,
+                                          livePieceMs(plan, runSec, plan.chunkMs));
                             mdl = std::move(rvc);
                             break;
                         }
-                        // The speech features and the pitch grow with the block;
-                        // the voice network mostly makes the newest audio. Aim a
-                        // little under the budget with what is left for them.
+                        if (shortPieces && runSec > kFastRunSec) {
+                            ECHO_LOG_INFO("AI voice: %.0f ms per run on %s, so it gets longer pieces", runSec * 1000.0, rvc->provider().c_str());
+                            fastCard_ = shortPieces = false;
+                            plan = rvcStreamPlan(quality, false);
+                            attempt = -1;
+                            continue;
+                        }
                         const RvcVoice::StepTimes& t = rvc->lastTimes();
-                        const double grows = std::max(1e-4, t.prep + t.encoder + t.index + t.pitch);
-                        const double room = budget * 0.9 - std::max(0.0, runSec - grows);
-                        const double fit = room / grows * (plan.contextMs + plan.chunkMs) - plan.chunkMs;
-                        const int ctx = std::max(floorCtx, std::min(plan.contextMs - 100, static_cast<int>(fit) / 100 * 100));
-                        ECHO_LOG_INFO("AI voice: %.0f ms per run with %d ms of context (%.0f ms fit); trying %d ms", runSec * 1000.0,
-                                      plan.contextMs, budget * 1000.0, ctx);
-                        plan.contextMs = ctx;
+                        const StreamPlan was = plan;
+                        if (fixedPlan || attempt >= 4 || !refitStreamPlan(plan, runSec, t.prep + t.encoder + t.index + t.pitch)) {
+                            mdl = std::move(rvc);
+                            break;
+                        }
+                        ECHO_LOG_INFO("AI voice: %.0f ms per run with %d ms of context and %d ms pieces; trying %d and %d ms", runSec * 1000.0,
+                                      was.contextMs, was.chunkMs, plan.contextMs, plan.chunkMs);
                     }
                 } else {
-                    plan = StreamPlan{next.chunkMs, next.contextMs, next.crossfadeMs, 0};
+                    if (!fixedPlan) plan = StreamPlan{next.chunkMs, next.contextMs, next.crossfadeMs, 0, 0};
                     auto onnx = std::make_unique<OnnxVoiceModel>();
                     loaded = onnx->load(next, gpu, &err);
-                    if (loaded) runSec = timeRuns(*onnx, next.sampleRate * (plan.contextMs + plan.chunkMs) / 1000, next.sampleRate);
+                    if (loaded) runSec = timeRuns(*onnx, next.sampleRate * (plan.contextMs + plan.chunkMs) / 1000, next.sampleRate, false).seconds;
                     mdl = std::move(onnx);
                 }
                 if (!loaded) {
@@ -425,26 +461,23 @@ void AiVoiceEffect::workerMain() {
                     ECHO_LOG_WARN("AI model '%s' failed to load: %s", next.name.c_str(), err.c_str());
                 } else {
                     m = next;
-                    m.chunkMs = plan.chunkMs;
-                    m.contextMs = plan.contextMs;
-                    m.crossfadeMs = plan.crossfadeMs;
                     model = std::move(mdl);
                     contextMs = plan.contextMs;
                     loadedQuality = m.kind == "rvc" && !fixedPlan ? quality : -1;
-                    const double eng = sr_;
+                    const double eng = rate_.load();
                     const int sr = m.sampleRate;
                     ratioDown = eng / sr;
                     ratioUp = sr / eng;
-                    chunkEng = static_cast<int>(eng * plan.chunkMs / 1000.0);
-                    const int chunkModel = static_cast<int>(sr * plan.chunkMs / 1000.0);
-                    ctxModel = sr * plan.contextMs / 1000;
-                    xfModel = std::min(sr * plan.crossfadeMs / 1000, chunkModel / 2);
+                    const int longest = std::max(plan.chunkMs, plan.longestMs);
+                    setPiece(livePieceMs(plan, runSec, plan.chunkMs));
+                    xfModel = sr * std::min(plan.crossfadeMs, plan.chunkMs / 2) / 1000;
                     laModel = sr * plan.lookaheadMs / 1000;
                     // The piece played, its blend and the search must lie within the context.
-                    searchModel = std::clamp(ctxModel - xfModel - laModel, 0, sr * kSearchMs / 1000);
-                    down.prepare(1, ratioDown, chunkEng + 64, ResamplerQuality::High);
-                    up.prepare(1, ratioUp, chunkModel + 64, ResamplerQuality::High);
-                    history.assign(static_cast<size_t>(ctxModel + chunkModel + 8), 0.0f);
+                    searchModel = std::clamp(sr * (plan.contextMs + plan.chunkMs - longest) / 1000 - xfModel - laModel, 0,
+                                             sr * kSearchMs / 1000);
+                    down.prepare(1, ratioDown, static_cast<int>(eng * longest / 1000.0) + 64, ResamplerQuality::High);
+                    up.prepare(1, ratioUp, sr * longest / 1000 + 64, ResamplerQuality::High);
+                    history.assign(static_cast<size_t>(sr * (plan.contextMs + plan.chunkMs) / 1000), 0.0f);
                     tail.assign(static_cast<size_t>(xfModel), 0.0f);
                     fadeIn.resize(static_cast<size_t>(xfModel));
                     for (int k = 0; k < xfModel; ++k) {
@@ -456,73 +489,56 @@ void AiVoiceEffect::workerMain() {
                     // lines it up (half the search, as planned): converted
                     // sample i holds the voice of input sample i - that lag.
                     // (The resamplers add only about a sample.)
-                    const double off = (laModel + xfModel + searchModel - searchModel / 2) * eng / sr;
-                    wetOffset_ = static_cast<int>(std::lround(off));
-                    // The delay must leave room for a run: allow 1.5x its time.
-                    minLatency_ = static_cast<int>(chunkEng + std::max(chunkEng * 0.25 + eng * 0.06, 1.5 * runSec * eng + eng * 0.03) + off);
+                    const double lag = (laModel + xfModel + searchModel - searchModel / 2) * eng / sr;
                     {
                         std::lock_guard<std::mutex> lock(modelMutex_);
                         provider_ = model->provider();
                     }
                     resetStream();
                     setStatus(AiStatus::Running, "Running " + m.name + " on " + model->provider());
-                    active_ = true;
+                    stream_.start(chunkEng, lag, runSec);
                 }
             }
         }
         if (!model) {
-            std::this_thread::sleep_for(std::chrono::milliseconds(20));
+            stream_.wait(1000);
             continue;
         }
-        const uint64_t req = syncRequest_.load(std::memory_order_acquire);
-        if (req != ack) {
-            resetStream();
-            ack = req;
-            syncAck_.store(ack, std::memory_order_release);
-        }
+        if (stream_.restarted()) resetStream();
         bool worked = false;
-        while (!stop_.load() && !modelDirty_.load() && inRing_.readAvailable() >= static_cast<size_t>(chunkEng) &&
-               syncRequest_.load() == ack) {
-            // Overload: input older than the latency budget can no longer be
-            // played in time (the audio thread would discard the result), so
-            // skip to the newest chunk instead of working through a stale
-            // backlog. The skipped stretch is marked (NaN) so the audio
-            // thread falls back to the dry voice there and counts it.
-            const size_t backlog = inRing_.readAvailable();
-            const size_t budget = static_cast<size_t>(chunkEng) + static_cast<size_t>(std::max(0, latencyPub_.load()));
-            if (backlog > budget) {
-                const size_t skip = backlog - static_cast<size_t>(chunkEng);
-                inRing_.skip(skip);
-                size_t left = skip;
-                const float marker = std::numeric_limits<float>::quiet_NaN();
-                float marks[256];
-                std::fill(std::begin(marks), std::end(marks), marker);
-                while (left > 0 && outRing_.writeAvailable() > 0) {
-                    const size_t k = std::min<size_t>(left, 256);
-                    outRing_.write(marks, k);
-                    left -= k;
-                }
-                // The stream restarts after the gap.
-                down.reset();
-                up.reset();
-                std::fill(history.begin(), history.end(), 0.0f);
-                haveTail = false;
-                continuous = false;
-                skippedSamples.fetch_add(skip);
-            }
-            chunkIn.resize(chunkEng);
-            inRing_.read(chunkIn.data(), chunkEng);
+        size_t leftOut = 0;
+        while (!stop_.load() && !modelDirty_.load() && stream_.next(chunkIn, &leftOut)) {
+            if (leftOut > 0) resetStream(); // it goes on after the gap
             down.push(chunkIn.data(), chunkEng);
             const int got = down.outputAvailable(ratioDown);
             tmp.resize(got);
             down.pull(tmp.data(), got, ratioDown);
             // Sliding history: [context | new chunk]
-            const size_t keep = static_cast<size_t>(ctxModel);
-            if (history.size() < keep + tmp.size()) history.resize(keep + tmp.size());
-            std::vector<float> ctx(history.end() - static_cast<long>(keep), history.end());
-            modelIn.assign(ctx.begin(), ctx.end());
+            const size_t keep = std::min(static_cast<size_t>(ctxModel), history.size());
+            modelIn.assign(history.end() - static_cast<long>(keep), history.end());
             modelIn.insert(modelIn.end(), tmp.begin(), tmp.end());
             history = modelIn;
+            const int chunk = static_cast<int>(tmp.size());
+            const int need = chunk + xfModel + searchModel;
+            int loud = chunk;
+            while (loud > 0 && std::fabs(tmp[static_cast<size_t>(loud - 1)]) < kQuiet) --loud;
+            quiet = loud > 0 ? chunk - loud : quiet + std::min(chunk, 1 << 24);
+            if (quiet >= laModel + need + m.sampleRate * kRingOutMs / 1000) {
+                // Nobody speaks: silence without running the voice.
+                emitted.assign(static_cast<size_t>(chunk), 0.0f);
+                if (haveTail)
+                    for (int k = 0; k < xfModel; ++k) {
+                        emitted[static_cast<size_t>(k)] = tail[static_cast<size_t>(k)] * (1.0f - fadeIn[static_cast<size_t>(k)]);
+                        tail[static_cast<size_t>(k)] = 0.0f;
+                    }
+                haveTail = xfModel > 0;
+                continuous = false;
+                quiet = std::min(quiet, 1 << 28);
+                chunksRested.fetch_add(1);
+                emit();
+                worked = true;
+                continue;
+            }
             const auto t0 = clock::now();
             std::string err;
             model->setIndexRate(p(3) / 100.0f);
@@ -531,7 +547,7 @@ void AiVoiceEffect::workerMain() {
             if (!model->run(modelIn.data(), static_cast<int>(modelIn.size()), p(0), modelOut, &err)) {
                 setStatus(AiStatus::Error, "Inference failed: " + err);
                 ECHO_LOG_WARN("AI inference failed: %s", err.c_str());
-                active_ = false;
+                stream_.stop();
                 model.reset();
                 break;
             }
@@ -540,13 +556,11 @@ void AiVoiceEffect::workerMain() {
             const double ms = std::chrono::duration<double, std::milli>(clock::now() - t0).count();
             avgMs = chunksProcessed.load() == 0 ? static_cast<float>(ms) : avgMs * 0.9f + static_cast<float>(ms) * 0.1f;
             inferenceMs = avgMs;
-            realtimeFactor = static_cast<float>(ms / m.chunkMs);
+            realtimeFactor = static_cast<float>(ms / pieceMs.load());
             // This run's piece: chunk + crossfade + search, ending lookahead
             // before the newest audio. Line it up with the last piece's end,
             // blend over the crossfade, keep its own end for the next.
             const int L = static_cast<int>(modelOut.size());
-            const int chunk = static_cast<int>(tmp.size());
-            const int need = chunk + xfModel + searchModel;
             const int begin = L - laModel - need;
             wav.assign(static_cast<size_t>(need), 0.0f);
             for (int k = 0; k < need; ++k) {
@@ -554,7 +568,7 @@ void AiVoiceEffect::workerMain() {
                 const float v = (idx >= 0 && idx < L) ? modelOut[static_cast<size_t>(idx)] : 0.0f;
                 wav[static_cast<size_t>(k)] = std::isfinite(v) ? v : 0.0f;
             }
-            const int off = haveTail && searchModel > 0 ? solaOffset(wav, tail, searchModel) : searchModel / 2;
+            const int off = haveTail && searchModel > 0 ? solaOffset(wav.data(), tail.data(), xfModel, searchModel) : searchModel / 2;
             emitted.resize(static_cast<size_t>(chunk));
             for (int k = 0; k < chunk; ++k) {
                 float v = wav[static_cast<size_t>(off + k)];
@@ -566,15 +580,24 @@ void AiVoiceEffect::workerMain() {
             }
             for (int k = 0; k < xfModel; ++k) tail[static_cast<size_t>(k)] = wav[static_cast<size_t>(off + chunk + k)];
             haveTail = xfModel > 0;
-            up.push(emitted.data(), chunk);
-            const int outN = up.outputAvailable(ratioUp);
-            outEng.resize(outN);
-            up.pull(outEng.data(), outN, ratioUp);
-            if (outRing_.writeAvailable() >= static_cast<size_t>(outN)) outRing_.write(outEng.data(), outN);
+            emit();
             chunksProcessed.fetch_add(1);
             worked = true;
+            if (plan.longestMs > 0 && !stream_.offline()) {
+                // One long wait doesn't make a card busy. Two runs in a row
+                // that took longer than their pieces do.
+                const double took = std::min(ms, 2.0 * pieceMs.load()) * 0.001, both = std::min(took, lastRunSec);
+                runSec += 0.1 * (took - runSec);
+                if (both > pieceMs.load() * 0.001) runSec = std::max(runSec, both);
+                lastRunSec = took;
+                if (const int better = livePieceMs(plan, runSec, pieceMs.load()); better != pieceMs.load()) {
+                    setPiece(better);
+                    stream_.setPiece(chunkEng, runSec);
+                }
+            }
         }
-        if (!worked) std::this_thread::sleep_for(std::chrono::milliseconds(2));
+        // (Wakes now and then to see whether Quality was changed.)
+        if (!worked) stream_.wait(200);
     }
 }
 

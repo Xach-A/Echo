@@ -3,6 +3,7 @@
 #include "dsp/MusicTheory.h"
 #include "dsp/PitchDetector.h"
 #include "dsp/PitchShifter.h"
+#include "dsp/VoiceShifter.h"
 #include "dsp/effects/EffectUtil.h"
 
 #include <cstring>
@@ -12,9 +13,10 @@ namespace echo {
 namespace {
 
 // ---------------------------------------------------------------------------
-// Pitch & formant shifter (phase vocoder)
+// Pitch & formant shifter: period by period for one voice (VoiceShifter), or
+// the phase vocoder for any sound.
 // ---------------------------------------------------------------------------
-const char* const kQualityChoices[] = {"Low latency", "Balanced", "High quality", nullptr};
+const char* const kQualityChoices[] = {"Low latency", "Balanced", "High quality", "Voice", nullptr};
 const ParamInfo kPitchParams[] = {
     {"semitones", "Pitch", -24.0f, 24.0f, 0.0f, "st", ParamScale::Linear, nullptr, "Pitch shift in semitones"},
     {"cents", "Fine", -100.0f, 100.0f, 0.0f, "cents", ParamScale::Linear},
@@ -22,18 +24,18 @@ const ParamInfo kPitchParams[] = {
      "Shifts vocal-tract resonances (perceived size/age) independently of pitch"},
     {"preserve", "Preserve formants", 0.0f, 1.0f, 1.0f, "", ParamScale::Toggle, nullptr,
      "Keep the voice's character when changing pitch (off = chipmunk/giant effect)"},
-    {"quality", "Quality", 0.0f, 2.0f, 1.0f, "", ParamScale::Enum, kQualityChoices,
-     "Larger analysis windows sound smoother but add latency"},
+    {"quality", "Quality", 0.0f, 3.0f, 3.0f, "", ParamScale::Enum, kQualityChoices,
+     "Voice: clearest and quickest, for one person speaking or singing. The others suit any sound; higher ones are smoother but later"},
     {"output", "Output", -24.0f, 12.0f, 0.0f, "dB", ParamScale::Linear},
     {"mix", "Mix", 0.0f, 100.0f, 100.0f, "%", ParamScale::Linear},
 };
 ECHO_EFFECT_INFO(kPitchInfo, "pitch", "Pitch & Formant Shifter", "Voice",
-                 "Phase-vocoder pitch shifting with independent formant control.", kPitchParams, false);
+                 "Changes pitch and voice size (formants) independently, for one voice or for any sound.", kPitchParams, false);
 
 class PitchShiftEffect final : public Effect {
 public:
     PitchShiftEffect() : Effect(kPitchInfo) {}
-    int latencySamples() const override { return shifters_[active_][0].latency(); }
+    int latencySamples() const override { return active_ == kVoice ? voice_.latency() : shifters_[active_][0].latency(); }
 
 protected:
     void onPrepare() override {
@@ -43,6 +45,8 @@ protected:
             for (auto& s : shifters_[q]) s.prepare(sizes[q], sr_);
             for (auto& a : align_[q]) a.prepare(shifters_[q][0].latency(), maxBlock_);
         }
+        voice_.prepare(sr_);
+        for (auto& a : align_[kVoice]) a.prepare(voice_.latency(), maxBlock_);
         dry_.assign(static_cast<size_t>(maxBlock_) * 2, 0.0f);
         out_.prepare(sr_, 0.02);
     }
@@ -51,14 +55,17 @@ protected:
             for (auto& s : q) s.reset();
         for (auto& q : align_)
             for (auto& a : q) a.reset();
-        active_ = clampv(pi(4), 0, 2);
+        voice_.reset();
+        active_ = clampv(pi(4), 0, 3);
         out_.reset(dbToGain(p(5)));
     }
     void processImpl(float* const* ch, int numCh, int n) override {
-        const int q = clampv(pi(4), 0, 2);
+        const int q = clampv(pi(4), 0, 3);
         if (q != active_) {
             active_ = q;
-            for (auto& s : shifters_[q]) s.reset();
+            if (q == kVoice) voice_.reset();
+            else
+                for (auto& s : shifters_[q]) s.reset();
             for (auto& a : align_[q]) a.reset();
         }
         const float semis = p(0) + p(1) / 100.0f;
@@ -72,11 +79,17 @@ protected:
         for (int c = 0; c < numCh; ++c) {
             float* dry = dry_.data() + static_cast<size_t>(c) * maxBlock_;
             align_[q][c].process(ch[c], dry, n);
+            if (q == kVoice) continue;
             PvPitchShifter& s = shifters_[q][c];
             s.setPitchRatio(ratio);
             s.setFormantRatio(formantRatio);
             s.setEnvelopeProcessing(envelope);
             s.process(ch[c], n);
+        }
+        if (q == kVoice) {
+            voice_.setPitchRatio(ratio);
+            voice_.setFormantRatio(formantRatio);
+            voice_.process(ch, numCh, n);
         }
         for (int i = 0; i < n; ++i) {
             const float g = out_.next();
@@ -87,11 +100,13 @@ protected:
     }
 
 private:
+    static constexpr int kVoice = 3;
     PvPitchShifter shifters_[3][2];
-    AlignDelay align_[3][2];
+    VoiceShifter voice_;
+    AlignDelay align_[4][2];
     std::vector<float> dry_;
     LinearSmoother out_;
-    int active_ = 1;
+    int active_ = kVoice;
 };
 
 // ---------------------------------------------------------------------------

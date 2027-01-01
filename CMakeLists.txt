@@ -6,7 +6,7 @@ set(ECHO_APP_ID "Echo" CACHE STRING "Identifier used for the settings folder and
 set(ECHO_APP_PUBLISHER "Echo contributors" CACHE STRING "Publisher shown in version info")
 set(ECHO_UPDATE_REPO "Xach-A/Echo" CACHE STRING "GitHub repository (owner/name) whose releases Echo checks for updates")
 
-project(Echo VERSION 0.1.4 LANGUAGES C CXX)
+project(Echo VERSION 0.1.6 LANGUAGES C CXX)
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -37,7 +37,11 @@ if(MSVC)
     target_compile_options(echo_options INTERFACE /W4 /permissive- /utf-8 /fp:fast /EHsc)
 else()
     target_compile_options(echo_options INTERFACE -Wall -Wextra -Wno-unused-parameter
-        -Wno-missing-field-initializers -ffp-contract=fast -fno-math-errno)
+        -Wno-missing-field-initializers -ffp-contract=fast -fno-math-errno
+        # Lets the compiler run sums (filters, correlations, levels) several
+        # samples at a time. NaN and infinity still behave as usual: the engine
+        # checks effects for them.
+        -fassociative-math -fno-signed-zeros -fno-trapping-math)
     if(CMAKE_BUILD_TYPE STREQUAL "Release" OR CMAKE_BUILD_TYPE STREQUAL "RelWithDebInfo")
         target_compile_options(echo_options INTERFACE -O2)
     endif()
@@ -68,7 +72,8 @@ if(MSVC)
     set_source_files_properties(third_party/rnnoise/src/x86/nnet_avx2.c PROPERTIES COMPILE_OPTIONS "/arch:AVX2")
 else()
     target_compile_definitions(rnnoise PRIVATE CPU_INFO_BY_ASM=1)
-    target_compile_options(rnnoise PRIVATE -w -O2)
+    target_compile_options(rnnoise PRIVATE -w -O2 -fno-math-errno -ffp-contract=fast
+        -fassociative-math -fno-signed-zeros -fno-trapping-math)
     set_source_files_properties(third_party/rnnoise/src/x86/nnet_sse4_1.c PROPERTIES COMPILE_OPTIONS "-msse4.1")
     set_source_files_properties(third_party/rnnoise/src/x86/nnet_avx2.c PROPERTIES COMPILE_OPTIONS "-mavx2;-mfma")
 endif()
@@ -79,7 +84,7 @@ endif()
 file(GLOB ECHO_CORE_SOURCES CONFIGURE_DEPENDS
     src/core/*.cpp src/dsp/*.cpp src/dsp/effects/*.cpp src/session/*.cpp src/ai/*.cpp)
 add_library(echo_core STATIC ${ECHO_CORE_SOURCES})
-target_link_libraries(echo_core PUBLIC echo_options avrt rnnoise dxgi secur32)
+target_link_libraries(echo_core PUBLIC echo_options avrt winmm rnnoise dxgi secur32)
 
 # ---------------------------------------------------------------------------
 # Windows audio platform layer (WASAPI, sessions, virtual cables)
@@ -121,6 +126,16 @@ add_custom_command(OUTPUT ${CMAKE_BINARY_DIR}/sounds.stamp
     DEPENDS ${ECHO_SOUND_FILES}
     COMMENT "Copying the built-in sounds")
 add_custom_target(echo_sounds ALL DEPENDS ${CMAKE_BINARY_DIR}/sounds.stamp)
+# The voices that come with Echo too.
+file(GLOB ECHO_VOICE_FILES CONFIGURE_DEPENDS voices/*)
+add_custom_command(OUTPUT ${CMAKE_BINARY_DIR}/voices.stamp
+    COMMAND ${CMAKE_COMMAND} -E make_directory ${CMAKE_RUNTIME_OUTPUT_DIRECTORY}/voices
+    COMMAND ${CMAKE_COMMAND} -E copy_if_different ${ECHO_VOICE_FILES} ${CMAKE_RUNTIME_OUTPUT_DIRECTORY}/voices
+    COMMAND ${CMAKE_COMMAND} -E touch ${CMAKE_BINARY_DIR}/voices.stamp
+    DEPENDS ${ECHO_VOICE_FILES}
+    COMMENT "Copying the built-in voices")
+add_custom_target(echo_voices ALL DEPENDS ${CMAKE_BINARY_DIR}/voices.stamp)
+add_dependencies(echo_sounds echo_voices)
 # The documentation too (Settings > About > Open documentation).
 file(GLOB ECHO_DOC_FILES LIST_DIRECTORIES false CONFIGURE_DEPENDS docs/*.md)
 add_custom_command(OUTPUT ${CMAKE_BINARY_DIR}/docs.stamp
@@ -153,7 +168,7 @@ if(ECHO_BUILD_TESTS)
     enable_testing()
     file(GLOB ECHO_TEST_SOURCES CONFIGURE_DEPENDS tests/*.cpp)
     add_executable(echo_tests ${ECHO_TEST_SOURCES})
-    target_link_libraries(echo_tests PRIVATE echo_core)
+    target_link_libraries(echo_tests PRIVATE echo_core gdi32 dwmapi)
     if(TARGET echo_audio)
         target_link_libraries(echo_tests PRIVATE echo_audio) # Windows device logic (cable pairing)
     endif()
@@ -186,5 +201,6 @@ if(TARGET Echo)
 endif()
 install(DIRECTORY presets/ DESTINATION presets)
 install(DIRECTORY sounds/ DESTINATION sounds)
+install(DIRECTORY voices/ DESTINATION voices OPTIONAL)
 install(FILES LICENSE THIRD_PARTY_NOTICES.md README.md DESTINATION .)
 install(DIRECTORY docs/ DESTINATION docs)

@@ -115,7 +115,8 @@ bool RvcModel::param(const std::string& name, W& out) const {
     return true;
 }
 
-bool RvcModel::buildGenerator(int frames, int speaker, std::vector<uint8_t>& out, std::string* error, int decodeFrames) const {
+bool RvcModel::buildGenerator(int frames, int speaker, std::vector<uint8_t>& out, std::string* error, int decodeFrames,
+                              bool half) const {
     const RvcInfo& I = info_;
     const int64_t T = frames, upp = I.hop, C = I.hidden, H = I.heads, dk = C / H, inter = I.inter;
     // Frames the flow runs on (Tf) and the vocoder makes (D): the newest.
@@ -128,23 +129,24 @@ bool RvcModel::buildGenerator(int frames, int speaker, std::vector<uint8_t>& out
         if (!param(name, w) && missing.empty()) missing = name;
         return w;
     };
-    auto constant = [&](const W& w) { return g.constant(w.shape, w.v); };
+    auto constant = [&](W w) { return g.constant(std::move(w.shape), std::move(w.v)); };
     // Conv1d; `extraBias` is added to the bias (folded constants).
     auto conv = [&](const std::string& x, const std::string& prefix, int pad, int dil = 1, int stride = 1, bool bias = true,
                     const std::vector<float>* extraBias = nullptr) {
-        const W w = need(prefix + ".weight");
+        W w = need(prefix + ".weight");
         if (w.shape.size() != 3) return x;
-        std::vector<std::string> in = {x, constant(w)};
+        const int64_t outputs = w.shape[0], width = w.shape[2];
+        std::vector<std::string> in = {x, constant(std::move(w))};
         if (bias || extraBias) {
             W b;
             if (bias) b = need(prefix + ".bias");
-            b.v.resize(static_cast<size_t>(w.shape[0]), 0.0f);
+            b.v.resize(static_cast<size_t>(outputs), 0.0f);
             if (extraBias)
                 for (size_t k = 0; k < b.v.size() && k < extraBias->size(); ++k) b.v[k] += (*extraBias)[k];
-            in.push_back(g.constant({w.shape[0]}, b.v));
+            in.push_back(g.constant({outputs}, std::move(b.v)));
         }
         return g.op("Conv", in,
-                    {attrInts("kernel_shape", {w.shape[2]}), attrInts("pads", {pad, pad}), attrInts("dilations", {dil}),
+                    {attrInts("kernel_shape", {width}), attrInts("pads", {pad, pad}), attrInts("dilations", {dil}),
                      attrInts("strides", {stride})});
     };
     auto lrelu = [&](const std::string& x, float slope) { return g.op("LeakyRelu", {x}, {attrFloat("alpha", slope)}); };
@@ -180,11 +182,16 @@ bool RvcModel::buildGenerator(int frames, int speaker, std::vector<uint8_t>& out
         for (int k = 0; k < I.gin; ++k) spk[static_cast<size_t>(k)] = embG.v[static_cast<size_t>(speaker * I.gin + k)];
 
     // ------------------------------------------------------------ inputs
-    const std::string phone = g.input("phone", OnnxType::Float, {1, T, I.embDim});
+    std::string phone = g.input("phone", OnnxType::Float, {1, T, I.embDim});
     const std::string pitch = g.input("pitch", OnnxType::Int64, {1, T});
     const std::string pitchf = g.input("pitchf", OnnxType::Float, {1, T});
-    const std::string rnd = g.input("rnd", OnnxType::Float, {1, inter, Tf});
+    std::string rnd = g.input("rnd", OnnxType::Float, {1, inter, Tf});
     const std::string noise = g.input("noise", OnnxType::Float, {1, D * upp});
+    g.useHalf(half);
+    if (half) {
+        phone = g.cast(phone, OnnxType::Float16);
+        rnd = g.cast(rnd, OnnxType::Float16);
+    }
     // The newest `keep` of `len` along `axis`.
     auto newest = [&](const std::string& x, int64_t len, int64_t keep, int64_t axis) {
         return keep >= len ? x : g.op("Slice", {x, g.ints({len - keep}), g.ints({len}), g.ints({axis})});
@@ -209,8 +216,10 @@ bool RvcModel::buildGenerator(int frames, int speaker, std::vector<uint8_t>& out
                     idxV[static_cast<size_t>((h * T + i) * (2 * kWindow + 1) + r)] = std::clamp<int64_t>(j, 0, T - 1);
             }
         }
-        const std::string cIdxK = g.constantInt64({1, H, T, T}, idxK), cIdxV = g.constantInt64({1, H, T, 2 * kWindow + 1}, idxV);
-        const std::string cMaskK = g.constant({1, 1, T, T}, maskK), cMaskV = g.constant({1, 1, T, 2 * kWindow + 1}, maskV);
+        const std::string cIdxK = g.constantInt64({1, H, T, T}, std::move(idxK)),
+                          cIdxV = g.constantInt64({1, H, T, 2 * kWindow + 1}, std::move(idxV));
+        const std::string cMaskK = g.constant({1, 1, T, T}, std::move(maskK)),
+                          cMaskV = g.constant({1, 1, T, 2 * kWindow + 1}, std::move(maskV));
 
         W embPhone = need("enc_p.emb_phone.weight"); // [C, embDim]
         std::vector<float> wt(embPhone.v.size());
@@ -261,12 +270,12 @@ bool RvcModel::buildGenerator(int frames, int speaker, std::vector<uint8_t>& out
         std::string z = g.op("Add", {ml[0], g.op("Mul", {g.op("Mul", {g.op("Exp", {ml[1]}), rnd}), g.scalar(0.66666f)})});
 
         // ------------------------------------------------- flow, backwards
-        const int64_t half = inter / 2;
+        const int64_t part = inter / 2;
         for (int fi = kFlows - 1; fi >= 0; --fi) {
             // Flip (channel order), then the coupling layer undone.
             z = g.op("Slice", {z, g.ints({-1}), g.ints({-std::numeric_limits<int64_t>::max()}), g.ints({1}), g.ints({-1})});
             const std::string p = "flow.flows." + std::to_string(fi * 2);
-            const auto parts = split2(z, half, half, 1);
+            const auto parts = split2(z, part, part, 1);
             std::string hcur = conv(parts[0], p + ".pre", 0);
             const std::vector<float> cond = applyConv1x1(p + ".enc.cond_layer", spk); // [2*hidden*layers]
             std::string skip;
@@ -292,8 +301,11 @@ bool RvcModel::buildGenerator(int frames, int speaker, std::vector<uint8_t>& out
 
         // ---------------------------------------------------------- vocoder
         // Source: a sine at the pitch (phase kept continuous across frames,
-        // from the start of the block, so the newest frames get the phase they
-        // would have had in a full run) plus noise; noise only where unvoiced.
+        // from `phase` at the start of the block, so the newest frames get the
+        // phase they would have had in a full run) plus noise; noise only where
+        // unvoiced.
+        // Always in full precision: half would detune the sine.
+        g.useHalf(false);
         std::vector<float> grid(static_cast<size_t>(upp));
         for (int64_t k = 0; k < upp; ++k) grid[static_cast<size_t>(k)] = static_cast<float>(k + 1);
         const std::string f0 = g.op("Unsqueeze", {pitchf, g.ints({2})}); // [1,T,1]
@@ -303,6 +315,7 @@ bool RvcModel::buildGenerator(int frames, int speaker, std::vector<uint8_t>& out
             g.op("Sub", {g.op("Mod", {g.op("Add", {lastCol, g.scalar(0.5f)}), g.scalar(1.0f)}, {attrInt("fmod", 1)}), g.scalar(0.5f)});
         const std::string cum = g.op("Mod", {g.op("CumSum", {rem, g.constantInt64({}, {1})}), g.scalar(1.0f)}, {attrInt("fmod", 1)});
         ph = g.op("Add", {ph, g.op("Pad", {cum, g.ints({0, 1, 0, 0, 0, 0})})});
+        ph = g.op("Add", {ph, g.input("phase", OnnxType::Float, {1, 1, 1})});
         ph = reshape(newest(ph, T, D, 1), {1, D * upp}); // the newest frames
         const std::string sine =
             g.op("Mul", {g.op("Sin", {g.op("Mul", {ph, g.scalar(2.0f * static_cast<float>(3.14159265358979323846))})}), g.scalar(0.1f)});
@@ -315,6 +328,8 @@ bool RvcModel::buildGenerator(int frames, int speaker, std::vector<uint8_t>& out
         std::string har = g.op("Tanh", {g.op("Add", {g.op("Mul", {src, g.scalar(lw.v.empty() ? 0.0f : lw.v[0])}),
                                                       g.scalar(lb.v.empty() ? 0.0f : lb.v[0])})});
         har = reshape(har, {1, 1, D * upp});
+        g.useHalf(half);
+        if (half) har = g.cast(har, OnnxType::Float16);
 
         const std::vector<float> condG = applyConv1x1("dec.cond", spk);
         std::string y = conv(z, "dec.conv_pre", 3, 1, 1, true, &condG);
@@ -360,13 +375,14 @@ bool RvcModel::buildGenerator(int frames, int speaker, std::vector<uint8_t>& out
         }
         y = lrelu(y, 0.01f); // torch's default slope here
         y = g.op("Tanh", {conv(y, "dec.conv_post", 3, 1, 1, false)});
-        g.output(reshape(y, {1, D * upp}), "audio", OnnxType::Float, {1, D * upp});
+        y = reshape(y, {1, D * upp});
+        g.output(half ? g.cast(y, OnnxType::Float) : y, "audio", OnnxType::Float, {1, D * upp});
     }
     if (!missing.empty()) {
         if (error) *error = "The model is missing '" + missing + "'";
         return false;
     }
-    out = g.serialize();
+    out = g.finish();
     return true;
 }
 

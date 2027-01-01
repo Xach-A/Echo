@@ -43,6 +43,7 @@ void registerEchoCancelEffects(EffectRegistry& r);
 void registerSpectralEffects(EffectRegistry& r);
 void registerVoiceEffects(EffectRegistry& r);
 void registerPitchCorrectionEffects(EffectRegistry& r);
+void registerGirlVoiceEffects(EffectRegistry& r);
 void registerAiEffects(EffectRegistry& r);
 
 } // namespace echo

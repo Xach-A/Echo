@@ -2,17 +2,21 @@
 // conversion, drift handling, feedback protection, persistence and presets.
 #include "doctest/doctest.h"
 
+#include <algorithm>
+#include <array>
 #include <chrono>
 #include <filesystem>
 #include <thread>
 
 #include "FakeDevices.h"
+#include "MemoryInUse.h"
 #include "TestUtil.h"
 #include "dsp/EffectRegistry.h"
 #include "session/MixerController.h"
 #include "session/Paths.h"
 #include "session/Presets.h"
 #include "session/Serialization.h"
+#include "session/Voices.h"
 #include "core/WavFile.h"
 
 using namespace echo;
@@ -216,10 +220,12 @@ TEST_CASE("sample-rate conversion: 44.1 kHz device into a 48 kHz engine and back
     REQUIRE(cap);
     REQUIRE(ren);
     // Device clocks: capture 441 frames and render 441 frames per 480-frame engine block.
+    int startup = 0; // periods before the output has its first audio
     for (int i = 0; i < 300; ++i) {
         cap->produceSine(441, 1000.0, 0.5f);
         mc.engine().processBlock();
         ren->consume(441);
+        if (i == 5) startup = ren->underrunCount;
     }
     // Output at 44.1 kHz: frequency preserved, L/R on the first two of six channels.
     const size_t frames = ren->out.size() / 6;
@@ -232,7 +238,7 @@ TEST_CASE("sample-rate conversion: 44.1 kHz device into a 48 kHz engine and back
     CHECK(toneAmplitude(l.data(), n, 1000.0, 44100.0) == doctest::Approx(0.5).epsilon(0.03));
     CHECK(std::abs(cents(dominantFrequency(l.data(), n, 44100.0, 800, 1200), 1000.0)) < 2.0);
     CHECK(peak(c3.data(), n) == 0.0f); // surround channels silent
-    CHECK(ren->underrunCount < 3);
+    CHECK(ren->underrunCount == startup);
     mc.stop();
 }
 
@@ -675,6 +681,123 @@ TEST_CASE("noise suppression: a voice gate saved at the old -30 dB default moves
     CHECK(w.mc->session().configVersion == kSessionConfigVersion);
 }
 
+TEST_CASE("girl voice: back on after an older Echo, which leaves its effect out and keeps its name") {
+    World w;
+    w.mc->createDefaultSession();
+    std::vector<ChainPreset> presets = factoryChainPresets();
+    ChainPreset mine = factoryPreset(presets, "Girl Voice"); // a voice of the user's own
+    mine.name = "My Girl";
+    mine.chain[0]["params"]["woman"] = 4.0;
+    mine.chain.insert(mine.chain.begin(), json{{"type", "eq"}});
+    presets.push_back(mine);
+    const PresetFinder find = [&](const std::string& n) -> const ChainPreset* {
+        for (const auto& p : presets)
+            if (p.name == n) return &p;
+        return nullptr;
+    };
+    const auto chainOf = [](const Session& s) {
+        std::string t;
+        for (const auto& e : s.strips[0].chain)
+            t += std::string(e->bypass ? "(" : "") + e->typeId() + (e->bypass ? ") " : " ");
+        return t;
+    };
+    const auto woman = [](const Session& s) {
+        for (const auto& e : s.strips[0].chain)
+            if (std::string(e->typeId()) == "girl_voice") return e->param(e->paramIndex("woman"));
+        return -1.0f;
+    };
+    // Saved by this Echo, opened and saved by 0.1.5 (or not), opened here again.
+    const auto again = [&](const std::vector<std::string>& voices, const char* remembered, int version, const PresetFinder& f) {
+        Session& cur = w.mc->session();
+        cur.strips[0].chain = planVoices({w.mc->createEffect("voice_denoise")}, voices, true, find, {}).chain;
+        cur.strips[0].voices = voices;
+        cur.voiceSettings.clear();
+        if (remembered) cur.voiceSettings["Girl Voice"] = remembered;
+        const std::string before = chainOf(cur);
+        json j = sessionToJson(cur);
+        j["version"] = version;
+        auto& chain = j["strips"][0]["chain"];
+        for (size_t i = chain.size(); i-- > 0;)
+            if (chain[i]["type"] == "girl_voice") chain.erase(i);
+        Session s;
+        REQUIRE(sessionFromJson(j, s, nullptr));
+        CHECK(woman(s) == -1.0f);
+        w.mc->replaceSession(std::move(s), f);
+        return std::make_pair(before, chainOf(w.mc->session()));
+    };
+    auto [was, now] = again({"Girl Voice"}, nullptr, 8, {});
+    CHECK(was == "voice_denoise girl_voice limiter ");
+    CHECK(now == was);
+    CHECK(woman(w.mc->session()) == 0.0f);
+    CHECK(w.mc->session().strips[0].chain[1]->voice == "Girl Voice"); // so it goes when another voice is picked
+    // In its place among other voices, with the settings last known...
+    std::tie(was, now) = again({"Deep Voice", "Girl Voice", "Cave Echo"}, R"([{"type":"girl_voice","params":{"woman":3}},{"type":"limiter"}])", 8, {});
+    CHECK(was == "voice_denoise pitch eq compressor limiter girl_voice limiter delay reverb limiter ");
+    CHECK(now == was);
+    CHECK(woman(w.mc->session()) == 3.0f);
+    // ...but not what 0.1.5 remembers of it: its limiter alone.
+    std::tie(was, now) = again({"Girl Voice"}, R"([{"type":"limiter"}])", 8, {});
+    CHECK(now == was);
+    CHECK(woman(w.mc->session()) == 0.0f);
+    // A voice of the user's own, where the effect isn't the first.
+    std::tie(was, now) = again({"My Girl"}, nullptr, 8, find);
+    CHECK(was == "voice_denoise eq girl_voice limiter ");
+    CHECK(now == was);
+    CHECK(woman(w.mc->session()) == 4.0f);
+    // Taken out by hand in this version: it stays out. Nothing to do for other voices.
+    std::tie(was, now) = again({"Girl Voice"}, nullptr, kSessionConfigVersion, {});
+    CHECK(now == "voice_denoise limiter ");
+    std::tie(was, now) = again({"Deep Voice"}, nullptr, 8, {});
+    CHECK(now == was);
+}
+
+TEST_CASE("pitch: microphones get the setting made for a voice, music and mixes the one for any sound") {
+    World w;
+    w.mc->createDefaultSession();
+    Session& cur = w.mc->session();
+    const uint32_t mic = cur.strips[0].id, desktop = cur.strips[1].id, bus = cur.buses[0].id;
+    auto quality = [](const std::shared_ptr<Effect>& e) { return e->param(e->paramIndex("quality")); };
+    CHECK(quality(w.mc->addEffect({false, mic}, "pitch")) == doctest::Approx(3.0f));
+    CHECK(quality(w.mc->addEffect({false, desktop}, "pitch")) == doctest::Approx(1.0f));
+    CHECK(quality(w.mc->addEffect({true, bus}, "pitch")) == doctest::Approx(1.0f));
+
+    // A session of Echo 0.1.5: its default (1) becomes the voice setting on
+    // the microphone and in the settings kept for a voice that is off; a
+    // setting the user chose stays, and so does everything that isn't a mic.
+    auto old1 = w.mc->createEffect("pitch"), chosen = w.mc->createEffect("pitch"), music = w.mc->createEffect("pitch");
+    old1->setParam("quality", 1.0f);
+    old1->setParam("semitones", -3.5f);
+    chosen->setParam("quality", 2.0f);
+    music->setParam("quality", 1.0f);
+    cur.strips[0].chain = {old1, chosen};
+    cur.strips[1].chain = {music};
+    cur.buses[0].chain.clear();
+    cur.voiceSettings["Deep Voice"] = R"([{"type":"pitch","params":{"quality":1.0,"semitones":-4.0}},{"type":"eq","params":{}},{"type":7}])";
+    cur.voiceSettings["Child-like Voice"] = R"([{"type":"pitch","params":{"quality":0.0,"semitones":5.0}}])";
+    cur.configVersion = 8;
+    Session old;
+    std::vector<std::string> warn;
+    REQUIRE(sessionFromJson(sessionToJson(cur), old, &warn));
+    w.mc->replaceSession(std::move(old));
+    const Session& now = w.mc->session();
+    CHECK(quality(now.strips[0].chain[0]) == doctest::Approx(3.0f));
+    CHECK(now.strips[0].chain[0]->param(now.strips[0].chain[0]->paramIndex("semitones")) == doctest::Approx(-3.5f));
+    CHECK(quality(now.strips[0].chain[1]) == doctest::Approx(2.0f));
+    CHECK(quality(now.strips[1].chain[0]) == doctest::Approx(1.0f));
+    const json deep = json::parse(now.voiceSettings.at("Deep Voice")), child = json::parse(now.voiceSettings.at("Child-like Voice"));
+    CHECK(deep[0]["params"]["quality"].get<float>() == doctest::Approx(3.0f));
+    CHECK(deep[0]["params"]["semitones"].get<float>() == doctest::Approx(-4.0f));
+    CHECK(child[0]["params"]["quality"].get<float>() == doctest::Approx(0.0f));
+    CHECK(now.configVersion == kSessionConfigVersion);
+
+    // Once: Balanced picked afterwards on a microphone stays Balanced.
+    now.strips[0].chain[0]->setParam("quality", 1.0f);
+    Session again;
+    REQUIRE(sessionFromJson(sessionToJson(now), again, &warn));
+    w.mc->replaceSession(std::move(again));
+    CHECK(quality(w.mc->session().strips[0].chain[0]) == doctest::Approx(1.0f));
+}
+
 TEST_CASE("ai voice: a Buffer saved at the old 400 default drops to 100, a chosen one stays; Quality starts Balanced") {
     World w;
     w.mc->createDefaultSession();
@@ -949,4 +1072,98 @@ TEST_CASE("virtual cables: the virtual mic plays into its cable in exclusive mod
     mine.buses[1].output.exclusive = false;
     mc.replaceSession(std::move(mine));
     CHECK_FALSE(mc.session().buses[1].output.exclusive);
+}
+
+TEST_CASE("virtual cables: a virtual mic saved on VB-CABLE's 16-channel input moves to the main input once") {
+    FakeBackend backend;
+    backend.addDevice("mic", "USB Mic", false, 1, 48000, true);
+    backend.addDevice("phones", "Headphones", true, 2, 48000, true);
+    // After a reinstall Windows may call the main input plain "Speakers".
+    backend.addDevice("cable16", "CABLE In 16 Ch (2- VB-Audio Virtual Cable)", true, 16, 48000, false, true);
+    backend.devs.back().info.isCableSecondary = true;
+    backend.addDevice("cable_in", "Speakers (2- VB-Audio Virtual Cable)", true, 2, 48000, false, true);
+    backend.addDevice("cable_out", "CABLE Output (2- VB-Audio Virtual Cable)", false, 2, 48000, false, true);
+    backend.cablePartners["cable16"] = "cable_out";
+    backend.cablePartners["cable_in"] = "cable_out";
+    MixerController mc(backend);
+    mc.session().autoNoiseSuppression = false;
+    mc.createDefaultSession();
+    REQUIRE(mc.session().buses[1].kind == BusKind::Virtual);
+    mc.takeNotices();
+
+    // Saved by an older version with the virtual mic on the 16-channel input.
+    Session old;
+    std::vector<std::string> warn;
+    REQUIRE(sessionFromJson(sessionToJson(mc.session()), old, &warn));
+    old.configVersion = 7;
+    old.buses[1].output.deviceId = "cable16";
+    old.buses[1].output.deviceName = "CABLE In 16 Ch (2- VB-Audio Virtual Cable)";
+    mc.replaceSession(std::move(old));
+    CHECK(mc.session().buses[1].output.deviceId == "cable_in");
+    CHECK(mc.session().buses[1].output.deviceName == "Speakers (2- VB-Audio Virtual Cable)");
+    CHECK(mc.session().buses[0].output.deviceId != "cable_in");
+    const auto notes = mc.takeNotices();
+    REQUIRE(notes.size() == 1);
+    CHECK(notes[0].find("Speakers") != std::string::npos);
+
+    // Chosen again by the user afterwards: kept (no upgrade again).
+    Session mine;
+    REQUIRE(sessionFromJson(sessionToJson(mc.session()), mine, &warn));
+    mine.buses[1].output.deviceId = "cable16";
+    mine.buses[1].output.deviceName = "CABLE In 16 Ch (2- VB-Audio Virtual Cable)";
+    mc.replaceSession(std::move(mine));
+    CHECK(mc.session().buses[1].output.deviceId == "cable16");
+    CHECK(mc.takeNotices().empty());
+}
+
+TEST_CASE("controller: picking one voice after another, again and again, doesn't use more and more memory") {
+    { // (a gauge that shows nothing would pass)
+        const double before = memoryInUse();
+        std::vector<std::unique_ptr<std::array<char, 200>>> more;
+        for (int i = 0; i < 2000; ++i) more.push_back(std::make_unique<std::array<char, 200>>());
+        REQUIRE(memoryInUse() >= before + 2000 * 200);
+    }
+    World w;
+    w.mc->createDefaultSession();
+    w.mc->start(false);
+    const std::vector<ChainPreset> voices = factoryChainPresets();
+    const PresetFinder find = [&](const std::string& name) -> const ChainPreset* {
+        const auto it = std::find_if(voices.begin(), voices.end(), [&](const ChainPreset& p) { return p.name == name; });
+        return it == voices.end() ? nullptr : &*it;
+    };
+    const auto mic = w.mc->session().strips[0].id;
+    double now = 1.0;
+    const auto play = [&] {
+        for (int i = 0; i < 4; ++i) {
+            w.step(1, 200.0);
+            for (auto& [id, r] : w.backend.renders) r->out.clear();
+            w.mc->update(now += 0.01);
+        }
+    };
+    // As the app does it: the old voice fades out, then it leaves the chain.
+    const auto pick = [&](const std::string& name) {
+        Session& s = w.mc->session();
+        const VoicePlan plan = planVoices(s.strip(mic)->chain, {name}, true, find, {}, &s.voiceSettings);
+        REQUIRE(plan.error.empty());
+        for (const auto& [voice, settings] : plan.remember) s.voiceSettings[voice] = settings;
+        applyVoicePlan(plan, s.strip(mic)->chain);
+        w.mc->setChain({false, mic}, plan.chain);
+        play();
+        std::vector<std::shared_ptr<Effect>> rest;
+        for (const auto& e : plan.chain)
+            if (std::find(plan.fading.begin(), plan.fading.end(), e) == plan.fading.end()) rest.push_back(e);
+        w.mc->setChain({false, mic}, rest);
+        play();
+    };
+    constexpr int kFirst = 3, kMore = 5; // rounds; the first ones fill what stays, like every voice's own settings
+    const auto round = [&] {
+        for (const ChainPreset& p : voices) pick(p.name);
+    };
+    for (int i = 0; i < kFirst; ++i) round();
+    const double before = memoryInUse();
+    for (int i = 0; i < kMore; ++i) round();
+    const double kb = (memoryInUse() - before) / 1024.0 / kMore;
+    MESSAGE(voices.size() << " voices, one after another: " << kb << " KB more every time round");
+    CHECK(kb < 8.0); // (none, as a rule; 250 bytes left behind at every change would be seen)
+    w.mc->stop();
 }

@@ -128,7 +128,10 @@ struct UiSettings {
 // Version 3: the soundboard got an input of its own in the mixer.
 // Version 4: the voice gate's default depth became -60 dB.
 // Version 7: virtual mics play into their cable in exclusive mode.
-constexpr int kSessionConfigVersion = 7;
+// Version 8: virtual mics on VB-CABLE's 16-channel input move to its main input.
+// Version 9: pitch shifters on microphones use the setting made for voices; the
+// Girl Voice gets its effect back, which older versions leave out.
+constexpr int kSessionConfigVersion = 9;
 
 struct Session {
     int configVersion = kSessionConfigVersion;

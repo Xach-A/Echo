@@ -17,6 +17,8 @@
 #include "dsp/effects/EffectUtil.h"
 #include "dsp/NoiseSuppressorInfo.h"
 
+#include <smmintrin.h>
+
 #include <complex>
 #include <cstring>
 #include <vector>
@@ -39,6 +41,34 @@ ECHO_EFFECT_INFO(kAecInfo, "echo_cancel", "Echo Cancellation (AEC)", "Restoratio
                  kAecParams, false);
 
 using cfloat = std::complex<float>;
+
+// acc[k] += a[k] * b[k] for n complex numbers.
+void multiplyAdd(cfloat* acc, const cfloat* a, const cfloat* b, int n) {
+    float* out = reinterpret_cast<float*>(acc);
+    const float *x = reinterpret_cast<const float*>(a), *y = reinterpret_cast<const float*>(b);
+    int k = 0;
+    for (; k + 2 <= n; k += 2) {
+        const __m128 u = _mm_loadu_ps(x + 2 * k), v = _mm_loadu_ps(y + 2 * k);
+        const __m128 re = _mm_mul_ps(_mm_moveldup_ps(u), v);
+        const __m128 im = _mm_mul_ps(_mm_movehdup_ps(u), _mm_shuffle_ps(v, v, _MM_SHUFFLE(2, 3, 0, 1)));
+        _mm_storeu_ps(out + 2 * k, _mm_add_ps(_mm_loadu_ps(out + 2 * k), _mm_addsub_ps(re, im)));
+    }
+    for (; k < n; ++k) acc[k] += a[k] * b[k];
+}
+
+// acc[k] += conj(a[k]) * b[k].
+void multiplyAddConj(cfloat* acc, const cfloat* a, const cfloat* b, int n) {
+    float* out = reinterpret_cast<float*>(acc);
+    const float *x = reinterpret_cast<const float*>(a), *y = reinterpret_cast<const float*>(b);
+    int k = 0;
+    for (; k + 2 <= n; k += 2) {
+        const __m128 u = _mm_loadu_ps(x + 2 * k), v = _mm_loadu_ps(y + 2 * k);
+        const __m128 re = _mm_mul_ps(_mm_moveldup_ps(u), v);
+        const __m128 im = _mm_mul_ps(_mm_xor_ps(_mm_movehdup_ps(u), _mm_set1_ps(-0.0f)), _mm_shuffle_ps(v, v, _MM_SHUFFLE(2, 3, 0, 1)));
+        _mm_storeu_ps(out + 2 * k, _mm_add_ps(_mm_loadu_ps(out + 2 * k), _mm_addsub_ps(re, im)));
+    }
+    for (; k < n; ++k) acc[k] += std::conj(a[k]) * b[k];
+}
 
 class EchoCancelEffect final : public Effect {
 public:
@@ -127,7 +157,7 @@ protected:
                 const int size = static_cast<int>(s.out.size());
                 for (int i = 0; i < take; ++i) {
                     ch[c][pos + i] = s.out[s.outR];
-                    s.outR = (s.outR + 1) % size;
+                    if (++s.outR == size) s.outR = 0;
                 }
             }
             pos += take;
@@ -168,15 +198,10 @@ private:
         for (int c = 0; c < numCh; ++c) {
             Chan& s = ch_[c];
             // Echo estimate Y = sum_p W_p X_p (overlap-save: last B samples).
-            for (int k = 0; k < K_; ++k) {
-                cfloat acc(0.0f, 0.0f);
-                for (int p = 0; p < P; ++p) {
-                    const int xi = (xHead_ + p) % pMax_;
-                    acc += s.W[static_cast<size_t>(p) * K_ + k] * X_[static_cast<size_t>(xi) * K_ + k];
-                }
-                spec_[2 * k] = acc.real();
-                spec_[2 * k + 1] = acc.imag();
-            }
+            std::fill(spec_.begin(), spec_.end(), 0.0f);
+            for (int p = 0; p < P; ++p)
+                multiplyAdd(reinterpret_cast<cfloat*>(spec_.data()), &s.W[static_cast<size_t>(p) * K_],
+                            &X_[static_cast<size_t>((xHead_ + p) % pMax_) * K_], K_);
             fft_.inverse(spec_.data(), time_.data());
             double ed = 0.0, ee = 0.0, ey = 0.0;
             for (int i = 0; i < B_; ++i) {
@@ -214,14 +239,13 @@ private:
                 std::memcpy(time_.data() + B_, s.eBlock.data(), sizeof(float) * B_);
                 fft_.forward(time_.data(), tmp_.data());
                 for (int k = 0; k < K_; ++k) {
-                    const cfloat E(tmp_[2 * k], tmp_[2 * k + 1]);
                     const float norm = mu / (Sx_[k] + 1e-6f * N_);
-                    const cfloat g = E * norm;
-                    for (int p = 0; p < P; ++p) {
-                        const int xi = (xHead_ + p) % pMax_;
-                        s.W[static_cast<size_t>(p) * K_ + k] += std::conj(X_[static_cast<size_t>(xi) * K_ + k]) * g;
-                    }
+                    tmp_[2 * k] *= norm;
+                    tmp_[2 * k + 1] *= norm;
                 }
+                for (int p = 0; p < P; ++p)
+                    multiplyAddConj(&s.W[static_cast<size_t>(p) * K_], &X_[static_cast<size_t>((xHead_ + p) % pMax_) * K_],
+                                    reinterpret_cast<const cfloat*>(tmp_.data()), K_);
                 // Gradient constraint on one partition per block (keeps the
                 // filter a linear, not circular, convolution).
                 constrain(s, constrainNext_ % P);
@@ -271,7 +295,7 @@ private:
             });
             for (int i = 0; i < hop; ++i) {
                 s.out[s.outW] = eb[i];
-                s.outW = (s.outW + 1) % size;
+                if (++s.outW == size) s.outW = 0;
             }
         }
     }

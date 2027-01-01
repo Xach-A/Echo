@@ -94,6 +94,16 @@ RNNOISE_EXPORT void rnnoise_destroy(DenoiseState *st);
 RNNOISE_EXPORT float rnnoise_process_frame(DenoiseState *st, float *out, const float *in);
 
 /**
+ * Added for Echo: use another FFT for the 960-sample windows.
+ *
+ * forward turns 960 samples into 481 complex bins (re, im), scaled by 1/960;
+ * inverse turns such bins back, unscaled. Both may be called from several
+ * threads at once. Set once, before the first frame.
+ */
+typedef void (*rnnoise_transform)(float *out, const float *in);
+RNNOISE_EXPORT void rnnoise_set_transform(rnnoise_transform forward, rnnoise_transform inverse);
+
+/**
  * Load a model from a memory buffer
  *
  * It must be deallocated with rnnoise_model_free() and the buffer must remain

@@ -2,6 +2,8 @@
 
 #include <cstring>
 
+#include "core/Simd.h"
+
 #ifndef WIN32_LEAN_AND_MEAN
 #define WIN32_LEAN_AND_MEAN
 #endif
@@ -69,14 +71,8 @@ void ChainRunner::prepare(int /*maxBlock*/) {
     std::memset(dryR_, 0, sizeof(dryR_));
 }
 
-static bool bufferHealthy(const float* x, int n) {
-    for (int i = 0; i < n; ++i) {
-        const float v = x[i];
-        // NaN fails both comparisons; 1e4 (+80 dBFS) means a blown-up filter.
-        if (!(v > -1.0e4f && v < 1.0e4f)) return false;
-    }
-    return true;
-}
+// NaN fails this too; 1e4 (+80 dBFS) means a blown-up filter.
+static bool bufferHealthy(const float* x, int n) { return simd::within(x, n, 1.0e4f); }
 
 namespace {
 double qpcSeconds() {

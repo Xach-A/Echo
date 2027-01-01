@@ -168,6 +168,10 @@ std::vector<ChainPreset> factoryChainPresets() {
                                   limiter})));
 
     // ---- Voice changer characters ----
+    // A young woman, whoever speaks (ai/GirlVoiceEffect.h).
+    v.push_back(make("Girl Voice", "Voice changer",
+                     "Turns any voice into a young woman's: realistic, with AI on your graphics card, or quick.",
+                     json::array({fx("girl_voice"), limiter})));
     v.push_back(make("Deep Voice", "Voice changer",
                      "Lower pitch and slightly larger vocal tract (formants down) for a deep voice.",
                      json::array({fx("pitch", {{"semitones", -5}, {"formant", -2.5}, {"preserve", 1}}),
@@ -242,7 +246,7 @@ std::vector<ChainPreset> factoryChainPresets() {
     v.push_back(make("Feminine-style Voice", "Voice changer",
                      "Raises pitch and formants moderately. Results depend strongly on the speaker; perceived gender "
                      "also depends on intonation, breathiness and speaking style.",
-                     json::array({fx("pitch", {{"semitones", 4}, {"formant", 2.5}, {"preserve", 1}}),
+                     json::array({fx("pitch", {{"semitones", 4}, {"formant", 3}, {"preserve", 1}}),
                                   fx("eq", {{"b1_freq", 150}, {"b1_gain", -2}, {"b5_freq", 6000}, {"b5_gain", 2}}),
                                   limiter})));
     v.push_back(make("Masculine-style Voice", "Voice changer",
@@ -251,7 +255,7 @@ std::vector<ChainPreset> factoryChainPresets() {
                      json::array({fx("pitch", {{"semitones", -4}, {"formant", -2.5}, {"preserve", 1}}),
                                   fx("eq", {{"b1_freq", 130}, {"b1_gain", 2}}), limiter})));
     v.push_back(make("Child-like Voice", "Voice changer", "Higher pitch with a smaller vocal tract.",
-                     json::array({fx("pitch", {{"semitones", 6}, {"formant", 4.5}, {"preserve", 1}}), limiter})));
+                     json::array({fx("pitch", {{"semitones", 6}, {"formant", 5}, {"preserve", 1}}), limiter})));
     v.push_back(make("Giant", "Voice changer", "Huge, slow voice: pitch and formants far down together.",
                      json::array({fx("pitch", {{"semitones", -12}, {"preserve", 0}}),
                                   fx("reverb", {{"decay", 2.0}, {"mix", 18}}), limiter})));

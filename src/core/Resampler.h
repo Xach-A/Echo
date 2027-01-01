@@ -75,45 +75,55 @@ private:
     double frac_ = 0.0;          // fractional part of the read position
 };
 
+// resampleOffline() for many pieces at the same rates: the filter is made
+// once, in prepare().
+class OfflineResampler {
+public:
+    void prepare(int channels, double inRate, double outRate);
+    std::vector<float> run(const float* in, size_t samples); // samples: of all channels together
+
+private:
+    Resampler rs_;
+    std::vector<float> tmp_;
+    double ratio_ = 1.0;
+    int channels_ = 1;
+    bool same_ = true;
+};
+
+// Extra device buffering. It watches how much audio was left over at the
+// tightest moment of every hand-over: after a dropout, and already after a
+// near miss, the buffer grows by what was lacking. After ten calm minutes it
+// shrinks again in small steps. Stable systems keep the lowest delay; a system
+// with regular hiccups stops dropping out after the first of them.
+class AdaptiveMargin {
+public:
+    // `reserveFrames`: the spare audio the fixed part of the buffer aims for.
+    void prepare(double reserveFrames, double maxFrames, double blockSeconds);
+    double extra() const { return extra_; }
+    // Once per block: frames left over at the tightest hand-over since the
+    // last call (negative: missing). Returns true when extra() changed.
+    bool observe(double spareFrames);
+
+private:
+    double reserve_ = 0.0, max_ = 0.0, dt_ = 0.01;
+    double extra_ = 0.0;
+    double event_ = 0.0; // growth caused by the current hiccup
+    double calm_ = 0.0;  // seconds without a dropout or near miss
+};
+
 // PI controller that keeps a ring buffer near a target fill level by
 // adjusting a resampler ratio. Works for both capture (consumer adjusts) and
 // render (producer adjusts): in both cases, a ring that is too full asks for
-// a larger in/out ratio.
-// Extra device buffering that grows after a dropout and shrinks again after a
-// long stable stretch: stable systems keep the lowest latency, while a device
-// that glitches (e.g. one that occasionally skips a whole packet) stops
-// glitching after the first dropout instead of every minute or two.
-class AdaptiveMargin {
-public:
-    void prepare(double stepFrames, double maxFrames, double relaxBlocks) {
-        step_ = stepFrames;
-        max_ = maxFrames;
-        relax_ = relaxBlocks;
-        extra_ = 0.0;
-        clean_ = 0.0;
-    }
-    double extra() const { return extra_; }
-    void onDropout() {
-        extra_ = std::min(max_, extra_ + step_);
-        clean_ = 0.0;
-    }
-    // Call once per block without a dropout; true when the margin shrank.
-    bool onCleanBlock() {
-        if (extra_ <= 0.0 || ++clean_ < relax_) return false;
-        clean_ = 0.0;
-        extra_ = std::max(0.0, extra_ - step_);
-        return true;
-    }
-
-private:
-    double step_ = 0.0, max_ = 0.0, relax_ = 1.0, extra_ = 0.0, clean_ = 0.0;
-};
-
+// a larger in/out ratio. The engine's own pace follows its clock device the
+// same way (a ring that is too full asks for a longer block interval).
 class DriftController {
 public:
     void prepare(double nominalRatio, double targetFillFrames, double deviceRate,
                  double blockSeconds);
     void reset();
+    // Forget the level (audio was dropped or inserted) but keep the clock
+    // difference learned so far.
+    void restart() { primed_ = false; }
     // Feed the current fill (device frames); returns the ratio to use.
     double update(double fillFrames);
     double ratio() const { return ratio_; }
