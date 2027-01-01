@@ -20,6 +20,10 @@ synthetic noise/click/silence/echo cases still run; the loud-voice and double-ta
 checks then use a synthetic voice (voiced syllables on a gliding pitch). GitHub Actions
 generates the samples the same way before testing.
 
+Versions of Windows round the last digit of `pow`, `sin`, `exp` and the like
+differently. That must not decide whether a test passes, so all of them also ran with
+every such function off by one last digit at random, in five ways (2027-01-01): all pass.
+
 | Area | Test cases |
 |---|---|
 | DSP correctness | FFT; gain/polarity; EQ bell response (and UI curve agreement); 24 dB/oct HP; compressor steady state and attack; limiter ceiling on noise; gate open/close; expander; de-esser band selectivity; noise suppression (≥12 dB, tone kept); AGC; delay timing; reverb RT60 range; ring mod sidebands; bit-crusher quantisation; telephone band-limit; robot pitch |
@@ -166,13 +170,13 @@ seconds (correction excursions up to ~2000 ppm ≈ 3.5 cents, inaudible). These
 steps occur in both versions; the larger worst-case margin and the adaptive
 margin keep them from becoming dropouts.
 
-### Performance pass (2026-12-30): 0.1.5 / now
+### Performance pass (2026-12-30): 0.1.5 / 0.1.6
 
 Same PC, same tools, both versions in turns. "Simulated" means the real engine
 code in simulated time against devices whose threads wake up as late as was
 measured on this PC with a game running (15 minutes, 300,000 wake-ups).
 
-| Measurement | 0.1.5 | Now |
+| Measurement | 0.1.5 | 0.1.6 |
 |---|---|---|
 | Microphone → virtual cable, 256-frame blocks, game running (simulated) | 48.7 ms | 41.4 ms |
 | the same with 128 / 480 frames | 43.4 / 55.1 ms | 38.7 / 46.0 ms |
@@ -225,10 +229,10 @@ never), so it is 10 ms now. In two of those turns the monitor's output asked for
 no sound for a moment; Echo then drops what piled up meanwhile (25 ms), where
 0.1.5 played it and stayed behind by that much for a while.
 
-The same path with noise suppression and a voice (0.1.5: Feminine-style, now:
+The same path with noise suppression and a voice (0.1.5: Feminine-style, 0.1.6:
 Girl Voice), the microphone's sound replaced by a computer voice speaking:
 
-| Measurement | 0.1.5 | Now |
+| Measurement | 0.1.5 | 0.1.6 |
 |---|---|---|
 | Processor, calm PC, share of one core | 4.9 % | 2.9–3.4 % |
 | Processor, all 24 threads busy half of the time (5 turns each) | 9.6–10.2 % | 7.6–12.2 % |
@@ -279,7 +283,7 @@ Voice and the cable: what came out was what Echo had put in (the difference at l
 softer than the voice), no word was missing, no piece came late, and the program got them
 0.48 and 0.50 s after they had been said, with the microphone, the cable and all else in it.
 
-### Voices (2026-12-30): 0.1.5 / now
+### Voices (2026-12-30): 0.1.5 / 0.1.6
 
 The speakers are six of Windows' own computer voices: David (a deep man), Mark
 and Guy (men), Zira, Aria and Jenny (women); David, Mark and Zira read for
@@ -812,7 +816,7 @@ the room.
 
 ## 7. Installer
 
-2026-10-12, the current version: `Echo-0.1.0-setup-win64.exe` (8.6 MB) was run
+2026-10-12: `Echo-0.1.0-setup-win64.exe` (8.6 MB) was run
 silently as a normal user (`/VERYSILENT /SUPPRESSMSGBOXES /CURRENTUSER
 /DIR=<scratch folder>`): exit code 0 after 2.9 s, no elevation prompt; Echo.exe,
 the 16 built-in sounds with their credits, 33 presets, the documentation and the
@@ -830,6 +834,10 @@ was run silently on top of an installed 0.1.5, which had been closed first. Exit
 code 0 after about 1 s, nothing wrong in its log; all 72 files were the same as in
 the build, the settings were kept, the Start-menu and desktop icons were renewed,
 and Echo started from the desktop icon.
+
+2027-01-01, 0.1.6 (9.4 MB): installed silently into an empty folder in 2.4 s, all 72 files
+as in the build; Echo started from there and from the unpacked portable zip with a new
+profile, the Girl Voice offering its download; the uninstaller left nothing behind.
 
 ## Not tested (and why)
 
