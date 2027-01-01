@@ -52,11 +52,18 @@ jobs:
               "$_" | Out-File -FilePath $log -Append
           }
           if (-not $ok) {
-              $lines = Get-Content $log
-              $hits = $lines | Select-String -Pattern 'ERROR|FAILED|error:|failed|SKIPPED|test cases|assertions|Exception|blocked' | ForEach-Object { $_.Line }
-              $msg = (@($hits | Select-Object -First 60) + '----- last lines -----' + @($lines | Select-Object -Last 40)) -join "`n"
-              $msg = $msg.Replace('%', '%25').Replace("`r", '%0D').Replace("`n", '%0A')
-              Write-Host "::error title=Build, test and package::$msg"
+              # What went wrong first, then how it ended (GitHub cuts each off
+              # after 4096 characters; skipped tests alone would fill that).
+              $lines = @(Get-Content $log)
+              $wrong = @(for ($i = 0; $i -lt $lines.Count; $i++) {
+                  if ($lines[$i] -cmatch 'ERROR|FAILED|error:|failed|Exception|blocked' -and $lines[$i] -notmatch 'SKIPPED') {
+                      $lines[$i..[Math]::Min($i + 2, $lines.Count - 1)]
+                  }
+              })
+              foreach ($part in @{ name = 'What went wrong'; lines = $wrong[0..39] }, @{ name = 'Last lines'; lines = $lines[-30..-1] }) {
+                  $msg = ($part.lines -join "`n").Replace('%', '%25').Replace("`r", '%0D').Replace("`n", '%0A')
+                  Write-Host "::error title=Build, test and package - $($part.name)::$msg"
+              }
               exit 1
           }
 
