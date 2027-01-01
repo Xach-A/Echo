@@ -16,6 +16,7 @@
 #include "ai/OrtSession.h"
 #include "ai/RvcModel.h"
 #include "ai/VoiceModel.h"
+#include "core/Resampler.h"
 #include "dsp/PitchDetector.h"
 
 namespace echo::ai {
@@ -58,7 +59,12 @@ public:
     const StepTimes& lastTimes() const { return times_; }
     const std::string& provider() const override { return provider_; }
     void setIndexRate(float r) override { indexRate_ = r; }
-    // The pitch of the audio the blocks share is kept (only the new end is tracked).
+    // How much of the index's pull is left where there is no pitch (RVC's
+    // "protect": keeps consonants and breaths clear; 1 = all of it).
+    void setUnvoicedPull(float share) { unvoicedPull_ = share; }
+    // The pitch of the audio the blocks share is kept (only the new end is
+    // tracked), and so are its phase and the noise: what two blocks make of
+    // the same moment then fits together.
     void setAdvance(int samples) override { advance_ = samples; }
     bool hasIndex() const { return index_.loaded(); }
     void seed(unsigned s) { rng_.seed(s); }
@@ -71,6 +77,8 @@ public:
     // Frames before the newest audio whose pitch must be tracked again: the
     // detector's window reaches that far (and the old end was padded).
     static constexpr int kPitchReach = 7;
+    // The same for the 16 kHz audio: the resampler's filter reaches 2 ms.
+    static constexpr int kResampleFrames = 1;
 
 private:
     RvcInfo info_;
@@ -85,9 +93,12 @@ private:
     int flowFrames_ = 0; // the newest frames the flow runs on
     int featFrames_ = 0;
     float indexRate_ = 0.5f;
+    float unvoicedPull_ = 0.33f; // RVC's default
     int advance_ = 0;         // see setAdvance()
     bool havePitch_ = false;  // f0_ holds the last block's pitch
+    double phase_ = 0.0;      // of the pitch where the block starts, in turns
     std::mt19937 rng_{12345};
+    OfflineResampler to16k_;
     StepTimes times_;
     std::vector<float> x16_, feats_, phone_, pitchf_, rnd_, noise_, f0_;
     std::vector<int64_t> pitch_;

@@ -208,6 +208,60 @@ std::vector<float> speechWithPauses(std::vector<size_t>* starts) {
     return out;
 }
 
+// The "d" of "good" is a short silence and then a burst: as sudden as a key,
+// but softer than the word and right behind it. Real speech, with such a burst
+// put behind its last word before every pause.
+TEST_CASE("typing: the last sound of a word stays, a key pressed later goes") {
+    std::vector<size_t> starts;
+    const auto x = speechWithPauses(&starts);
+    if (x.empty()) {
+        MESSAGE("SKIPPED: speech test material not generated");
+        return;
+    }
+    std::mt19937 rng(5);
+    std::normal_distribution<float> nd(0.0f, 1.0f);
+    struct Case {
+        int ms;     // after the word
+        float db;   // against the word
+        bool stays;
+    };
+    for (const Case c : {Case{60, -12.0f, true}, Case{100, -12.0f, true}, Case{250, -12.0f, false}, Case{100, 6.0f, false}}) {
+        for (bool gate : {false, true}) {
+            auto s = x;
+            std::vector<size_t> bursts;
+            for (size_t i = 1; i < starts.size(); ++i) {
+                // The word before this pause: where the voice was last louder
+                // than 20 dB below its loudest.
+                const size_t end = starts[i] - 14400, from = end - 24000;
+                double top = 0.0;
+                for (size_t f = from; f + kF <= end; f += kF) top = std::max(top, meanSquare(x, f, f + kF));
+                size_t last = from;
+                for (size_t f = from; f + kF <= end; f += kF)
+                    if (meanSquare(x, f, f + kF) > 0.01 * top) last = f + kF;
+                const size_t at = last + static_cast<size_t>(48 * c.ms);
+                // (Silence up to the burst, as with closed lips.)
+                for (size_t k = last; k < starts[i]; ++k) s[k] = 1e-4f * nd(rng);
+                const float level = static_cast<float>(std::sqrt(top)) * dbToGain(c.db);
+                for (size_t k = 0; k < 720; ++k) s[at + k] += level * nd(rng) * std::exp(-static_cast<float>(k) / 360.0f);
+                bursts.push_back(at);
+            }
+            auto e = denoiser(gate);
+            const auto y = run(*e, s);
+            auto plain = denoiser(false);
+            plain->setParam("clicks", 0.0f);
+            const auto yPlain = run(*plain, s);
+            const size_t lat = static_cast<size_t>(e->latencySamples());
+            int kept = 0;
+            for (size_t at : bursts)
+                if (db(meanSquare(y, at + lat, at + lat + 720)) - db(meanSquare(yPlain, at + lat, at + lat + 720)) > -3.0) ++kept;
+            MESSAGE(std::string(gate ? "voice gate" : "typing removal") << ": " << kept << " of " << bursts.size() << " bursts stay, " << c.ms
+                                                                          << " ms after the word, " << c.db << " dB");
+            if (c.stays) CHECK(kept >= static_cast<int>(bursts.size() * 9 / 10));
+            else CHECK(kept <= static_cast<int>(bursts.size() / 10));
+        }
+    }
+}
+
 TEST_CASE("typing: word starts after a pause are not cut (look-ahead, soft starts)") {
     std::vector<size_t> starts;
     const auto x = speechWithPauses(&starts);

@@ -1,9 +1,13 @@
 #include "ai/FaissIndex.h"
 
+#include <immintrin.h>
+
 #include <algorithm>
 #include <cstdio>
 #include <cstring>
 #include <utility>
+
+#include "core/Common.h"
 
 namespace echo::ai {
 
@@ -136,7 +140,7 @@ bool FaissIndex::load(const std::wstring& path, std::string* error) {
 namespace {
 
 // Squared L2 distance, summed in 8 lanes (the compiler can vectorize that).
-float sqDist(const float* a, const float* b, size_t d) {
+float sqDistPlain(const float* a, const float* b, size_t d) {
     float acc[8] = {};
     size_t i = 0;
     for (; i + 8 <= d; i += 8)
@@ -149,6 +153,32 @@ float sqDist(const float* a, const float* b, size_t d) {
         const float e = a[i] - b[i];
         s += e * e;
     }
+    return s;
+}
+
+// The same for processors with AVX2.
+#if defined(__clang__) || defined(__GNUC__)
+__attribute__((target("avx2,fma")))
+#endif
+float sqDistAvx2(const float* a, const float* b, size_t d) {
+    __m256 s0 = _mm256_setzero_ps(), s1 = _mm256_setzero_ps(), s2 = _mm256_setzero_ps(), s3 = _mm256_setzero_ps();
+    size_t i = 0;
+    for (; i + 32 <= d; i += 32) {
+        const __m256 e0 = _mm256_sub_ps(_mm256_loadu_ps(a + i), _mm256_loadu_ps(b + i));
+        const __m256 e1 = _mm256_sub_ps(_mm256_loadu_ps(a + i + 8), _mm256_loadu_ps(b + i + 8));
+        const __m256 e2 = _mm256_sub_ps(_mm256_loadu_ps(a + i + 16), _mm256_loadu_ps(b + i + 16));
+        const __m256 e3 = _mm256_sub_ps(_mm256_loadu_ps(a + i + 24), _mm256_loadu_ps(b + i + 24));
+        s0 = _mm256_fmadd_ps(e0, e0, s0);
+        s1 = _mm256_fmadd_ps(e1, e1, s1);
+        s2 = _mm256_fmadd_ps(e2, e2, s2);
+        s3 = _mm256_fmadd_ps(e3, e3, s3);
+    }
+    s0 = _mm256_add_ps(_mm256_add_ps(s0, s1), _mm256_add_ps(s2, s3));
+    float lanes[8];
+    _mm256_storeu_ps(lanes, s0);
+    float s = 0.0f;
+    for (float v : lanes) s += v;
+    for (; i < d; ++i) s += (a[i] - b[i]) * (a[i] - b[i]);
     return s;
 }
 
@@ -172,6 +202,7 @@ void FaissIndex::retrieve(const float* query, int k, float* out, int probe) cons
 void FaissIndex::retrieveMany(const float* queries, int count, int k, float* out, int probe) const {
     const size_t d = static_cast<size_t>(dim_);
     if (count <= 0 || d == 0) return;
+    const auto sqDist = cpuHasAvx2() ? sqDistAvx2 : sqDistPlain;
     // The clusters each query searches: its nearest centroids, found in one
     // pass over the centroids for all queries (they stay in the cache).
     const size_t nlist = centroids_.empty() ? 1 : centroids_.size() / d;

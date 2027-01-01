@@ -35,7 +35,7 @@ std::string EchoApp::diagnosticReport() {
     o << "Windows " << vi.dwMajorVersion << "." << vi.dwMinorVersion << " build " << vi.dwBuildNumber << "\n";
     o << "Engine: " << (e.running() ? "running" : "stopped") << ", " << e.sampleRate() << " Hz, block " << e.blockSize()
       << ", " << mc_->clockDescription() << "\n";
-    o << "DSP load " << e.stats().cpuLoad.load() * 100.0f << "%, blocks " << e.stats().blocks.load() << ", late "
+    o << "DSP load " << e.stats().cpuLoad.load() * 100.0f << "%, blocks " << e.stats().blocks.load() << ", skipped "
       << e.stats().lateBlocks.load() << ", device stalls " << e.stats().deviceStalls.load() << ", exceptions "
       << e.stats().exceptions.load() << "\n\nInputs:\n";
     for (const auto& s : mc_->session().strips) {
@@ -83,7 +83,7 @@ void EchoApp::drawDiagnostics() {
     shownPeak = std::max(peak, shownPeak * 0.995f);
     ImGui::Text("Engine: %s  |  %d Hz  |  block %d (%.2f ms)  |  %s", e.running() ? "running" : "stopped", e.sampleRate(),
                 e.blockSize(), e.blockSeconds() * 1000.0, mc_->clockDescription().c_str());
-    ImGui::Text("DSP load %.1f%% (peak %.1f%%), last block %.0f us  |  blocks %llu  |  late %llu  |  device stalls %llu  |  exceptions %llu",
+    ImGui::Text("DSP load %.1f%% (peak %.1f%%), last block %.0f us  |  blocks %llu  |  skipped %llu  |  device stalls %llu  |  exceptions %llu",
                 st.cpuLoad.load() * 100.0f, shownPeak, st.blockMicros.load(), static_cast<unsigned long long>(st.blocks.load()),
                 static_cast<unsigned long long>(st.lateBlocks.load()), static_cast<unsigned long long>(st.deviceStalls.load()),
                 static_cast<unsigned long long>(st.exceptions.load()));
@@ -112,7 +112,7 @@ void EchoApp::drawDiagnostics() {
                         if (r->marginMs.load() > 0.0f) {
                             ImGui::SameLine();
                             ImGui::TextDisabled("(+%.0f)", r->marginMs.load());
-                            Tip("Extra buffering added after a dropout; removed again after 30 minutes without problems.");
+                            Tip("Extra buffering added after a dropout; removed again after 10 minutes without problems.");
                         }
                     }
                     ImGui::TableNextColumn();
@@ -120,7 +120,8 @@ void EchoApp::drawDiagnostics() {
                     ImGui::TableNextColumn();
                     if (r) {
                         ImGui::Text("%llu", static_cast<unsigned long long>(r->underruns.load() + r->gaps.load()));
-                        Tip("Times this input ran dry (for app/loopback captures: only while audio was playing).");
+                        Tip("Times this input ran dry (for app/loopback captures: only while audio was playing). Echo "
+                            "covers the gap with a continuation of the sound.");
                     }
                     ImGui::TableNextColumn();
                     if (r) {
@@ -149,14 +150,18 @@ void EchoApp::drawDiagnostics() {
                         if (k->marginMs.load() > 0.0f) {
                             ImGui::SameLine();
                             ImGui::TextDisabled("(+%.0f)", k->marginMs.load());
-                            Tip("Extra buffering added after a dropout; removed again after 30 minutes without problems.");
+                            Tip("Extra buffering added after a dropout; removed again after 10 minutes without problems.");
                         }
                     }
                     ImGui::TableNextColumn();
                     if (k) ImGui::Text("%+.0f ppm", k->driftPpm.load());
                     ImGui::TableNextColumn();
-                    if (k) ImGui::Text("%llu / %llu", static_cast<unsigned long long>(k->underruns.load()),
-                                       static_cast<unsigned long long>(ep ? ep->stats.underruns.load() : 0));
+                    if (k) {
+                        ImGui::Text("%llu / %llu", static_cast<unsigned long long>(k->underruns.load()),
+                                    static_cast<unsigned long long>(ep ? ep->stats.late.load() : 0));
+                        Tip("Times this output had no new audio to play / how many of them because Windows woke Echo too "
+                            "late. Echo covers the other ones with a continuation of the sound.");
+                    }
                     ImGui::TableNextColumn();
                     if (k) ImGui::Text("%llu", static_cast<unsigned long long>(k->overruns.load()));
                     ImGui::TableNextColumn();
@@ -164,7 +169,7 @@ void EchoApp::drawDiagnostics() {
                 }
                 ImGui::EndTable();
             }
-            ImGui::TextWrapped("Underruns: a device ran out of audio (crackle). Overruns: audio had to be dropped. "
+            ImGui::TextWrapped("Underruns: a device ran out of audio. Overruns: audio had to be dropped. "
                                "Drift: clock-rate correction applied by Echo's resampler to keep devices in sync. "
                                "Latency values are estimates from buffer sizes, not measurements.");
             ImGui::EndTabItem();

@@ -60,14 +60,17 @@ public:
     }
     // out[i] = in[i - delay]
     void process(const float* in, float* out, int n) {
+        // The buffer holds the delay and a whole block, so all of the input
+        // can go in before the output comes out (in and out may be the same).
         const int size = static_cast<int>(buf_.size());
-        for (int i = 0; i < n; ++i) {
-            buf_[pos_] = in[i];
-            int r = pos_ - delay_;
-            if (r < 0) r += size;
-            out[i] = buf_[r];
-            if (++pos_ == size) pos_ = 0;
-        }
+        int r = pos_ - delay_;
+        if (r < 0) r += size;
+        const int in1 = std::min(n, size - pos_), out1 = std::min(n, size - r);
+        std::copy_n(in, in1, buf_.data() + pos_);
+        std::copy_n(in + in1, n - in1, buf_.data());
+        std::copy_n(buf_.data() + r, out1, out);
+        std::copy_n(buf_.data(), n - out1, out + out1);
+        pos_ = (pos_ + n) % size;
     }
     int delay() const { return delay_; }
 

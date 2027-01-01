@@ -1,10 +1,20 @@
 // Updates: comparing versions, picking the newest release from GitHub's
 // list, and reading SHA256SUMS.txt. (Asking GitHub for real:
-// `echo_hwtest update-check`.)
+// `echo_hwtest update-check`.) And downloads that break off.
 #include "doctest/doctest.h"
 
+#include <algorithm>
+#include <chrono>
+#include <cstdio>
+#include <filesystem>
+#include <random>
 #include <string>
+#include <thread>
+#include <vector>
 
+#include <windows.h>
+
+#include "audio/Download.h"
 #include "session/Updates.h"
 
 using namespace echo;
@@ -70,4 +80,123 @@ TEST_CASE("updates: the installer's checksum is read from SHA256SUMS.txt") {
           "ea8d4a977d91dcaca3d971cd16a3d6bfa398b856c0da264de6382cd6f94bbc7d");
     CHECK(updates::checksumFor(sums, "Echo-0.1.0-setup-win64").empty());
     CHECK(updates::checksumFor("not a list", "x").empty());
+}
+
+TEST_CASE("download: goes on where it broke off, and only the right file stays") {
+    namespace fs = std::filesystem;
+    std::error_code ec;
+    const fs::path dir = fs::temp_directory_path() / ("echo-test-download-" + std::to_string(GetCurrentProcessId()));
+    fs::remove_all(dir, ec);
+    const fs::path dest = dir / "sub" / "file.bin", part = dest.wstring() + L".part";
+    std::vector<char> file(1000000);
+    std::mt19937 rng(3);
+    for (char& c : file) c = static_cast<char>(rng());
+    const auto save = [&](const fs::path& p, const std::vector<char>& bytes) {
+        fs::create_directories(p.parent_path(), ec);
+        FILE* f = _wfopen(p.c_str(), L"wb");
+        REQUIRE(f);
+        std::fwrite(bytes.data(), 1, bytes.size(), f);
+        std::fclose(f);
+    };
+    save(dir / "same.bin", file);
+    const std::string sha = win::sha256File((dir / "same.bin").wstring());
+
+    // A server that breaks off after `most` bytes a call (or `lasts` calls in
+    // all), and may not know how to start in the middle.
+    std::vector<uint64_t> asked;
+    win::DownloadProgress progress;
+    const auto server = [&](uint64_t most, size_t lasts = 1000, bool middle = true) {
+        asked.clear();
+        return [&, most, lasts, middle](uint64_t from, const win::DownloadTake& take, bool*, std::string* why) {
+            asked.push_back(from);
+            uint64_t at = middle ? from : 0;
+            const uint64_t end = asked.size() > lasts ? at : std::min<uint64_t>(file.size(), at + most);
+            while (at < end) {
+                const size_t n = static_cast<size_t>(std::min<uint64_t>(65536, end - at));
+                if (!take(at, &file[static_cast<size_t>(at)], n)) return false;
+                at += n;
+            }
+            *why = "It broke";
+            return at == file.size();
+        };
+    };
+    std::string err;
+    const auto get = [&](const win::DownloadRead& from, const std::string& sum) {
+        err.clear();
+        return win::downloadFrom(from, dest.wstring(), file.size(), sum, progress, &err, 0.001);
+    };
+    const auto arrived = [&] {
+        const bool there = win::sha256File(dest.wstring()) == sha && !fs::exists(part);
+        fs::remove(dest, ec);
+        return there;
+    };
+    using Asked = std::vector<uint64_t>;
+
+    REQUIRE_MESSAGE(get(server(300000), sha), err);
+    CHECK(asked == Asked{0, 300000, 600000, 900000});
+    CHECK(progress.done == file.size());
+    CHECK(arrived());
+    // Nobody answers: it gives up, nothing stays.
+    CHECK_FALSE(get(server(0), sha));
+    CHECK(err == "It broke");
+    CHECK(asked.size() == 5);
+    CHECK_FALSE(fs::exists(part));
+    // The connection is gone for good: the next call goes on.
+    CHECK_FALSE(get(server(200000, 2), sha));
+    CHECK(asked == Asked{0, 200000, 400000, 400000, 400000, 400000, 400000});
+    CHECK(fs::file_size(part) == 400000);
+    REQUIRE_MESSAGE(get(server(file.size()), sha), err);
+    CHECK(asked == Asked{400000});
+    CHECK(arrived());
+    // What was there is of another file: all of it again.
+    save(part, std::vector<char>(500000, 'x'));
+    REQUIRE_MESSAGE(get(server(file.size()), sha), err);
+    CHECK(asked == Asked{500000, 0});
+    CHECK(arrived());
+    save(part, std::vector<char>(file.size() + 1, 'x')); // (more than there is to be)
+    REQUIRE_MESSAGE(get(server(file.size()), sha), err);
+    CHECK(asked == Asked{0});
+    CHECK(arrived());
+    // A server that always starts at the beginning.
+    save(part, std::vector<char>(file.begin(), file.begin() + 700000));
+    REQUIRE_MESSAGE(get(server(file.size(), 1000, false), sha), err);
+    CHECK(asked == Asked{700000});
+    CHECK(arrived());
+    // The wrong file, or a longer one.
+    CHECK_FALSE(get(server(file.size()), std::string(64, '0')));
+    CHECK(err.find("checksum") != std::string::npos);
+    CHECK_FALSE((fs::exists(part) || fs::exists(dest)));
+    CHECK_FALSE(win::downloadFrom(server(file.size()), dest.wstring(), 500000, sha, progress, &err, 0.001));
+    CHECK(err.find("larger") != std::string::npos);
+    CHECK_FALSE((fs::exists(part) || fs::exists(dest)));
+    // A server that says no is asked once.
+    int calls = 0;
+    CHECK_FALSE(get([&](uint64_t, const win::DownloadTake&, bool* again, std::string* why) {
+        ++calls;
+        *again = false;
+        *why = "The server answered 404";
+        return false;
+    }, sha));
+    CHECK(calls == 1);
+    CHECK(err == "The server answered 404");
+    // Cancelled while bytes come, and while it waits for the next attempt.
+    CHECK_FALSE(get([&](uint64_t from, const win::DownloadTake& take, bool*, std::string*) {
+        const bool first = take(from, file.data(), 1000);
+        progress.cancel = true;
+        return first && take(from + 1000, file.data(), 1000);
+    }, sha));
+    CHECK(err == "Cancelled");
+    CHECK_FALSE((fs::exists(part) || fs::exists(dest)));
+    progress.cancel = false;
+    std::thread soon([&] {
+        std::this_thread::sleep_for(std::chrono::milliseconds(100));
+        progress.cancel = true;
+    });
+    const auto t = std::chrono::steady_clock::now();
+    CHECK_FALSE(win::downloadFrom(server(200000, 1), dest.wstring(), file.size(), sha, progress, &err, 60.0));
+    CHECK(std::chrono::duration<double>(std::chrono::steady_clock::now() - t).count() < 5.0);
+    soon.join();
+    CHECK(err == "Cancelled");
+    CHECK_FALSE((fs::exists(part) || fs::exists(dest)));
+    fs::remove_all(dir, ec);
 }

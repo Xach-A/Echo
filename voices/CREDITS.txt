@@ -1,0 +1,24 @@
+The women of the realistic Girl Voice
+=====================================
+
+girl-voices.safetensors holds six voices: Mia, Chloe, Ella, Ruby, Nora and
+Lena. None of them is a real person.
+
+Each was made with Chatterbox's voice converter (Resemble AI, MIT license):
+
+* Her voice print (192 numbers) is a mix of those of three to five women who
+  read aloud in LibriSpeech. No reader has more than half of it.
+* Her example (5 seconds: what is said, and the sound of it as a spectrogram)
+  is one sentence of a further recording, said again by the converter with that
+  mixed voice print. It is all Echo knows of her. No recording is included.
+  In all but Ella's, the spectrogram's highest band (7.4 to 8 kHz) was lifted by
+  6 dB afterwards, so that the voice has the highs the recordings lack. The
+  pauses of all six were made 25 dB quieter, so that the voice hisses less
+  between the words.
+
+LibriSpeech ASR corpus, (c) 2014 by Vassil Panayotov; V. Panayotov, G. Chen,
+D. Povey and S. Khudanpur. License: CC BY 4.0
+(https://creativecommons.org/licenses/by/4.0/). https://www.openslr.org/12
+The recordings are LibriVox volunteers reading books in the public domain.
+
+The file itself may be used under the same license.

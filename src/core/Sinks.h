@@ -10,6 +10,7 @@
 #include "core/Common.h"
 #include "core/Endpoint.h"
 #include "core/Meter.h"
+#include "core/RenderFeed.h"
 #include "core/Resampler.h"
 
 namespace echo {
@@ -28,15 +29,22 @@ public:
     // Real-time: consume `frames` frames from left()/right().
     virtual void push(int frames) = 0;
 
-    // Master-clock support (only device sinks can drive the engine).
+    // Clock support (only device sinks can pace the engine): whether the
+    // device runs, how much longer than nominal the next block interval
+    // should be to follow it, and whether it stopped taking audio.
     virtual bool clockUsable() const { return false; }
-    virtual bool clockNeedsData() const { return false; }
+    virtual double clockRatio() const { return 1.0; }
+    virtual bool clockStalled() const { return false; }
     virtual double latencySeconds() const { return 0.0; }
+    // The engine was held up and has skipped blocks: start over.
+    virtual void resync() {}
+    // Current block interval relative to nominal (see SourceRuntime).
+    void setPace(double pace) { pace_ = pace; }
 
     std::string key;
     std::string label;
     MeterState meter;
-    std::atomic<uint64_t> underruns{0};
+    std::atomic<uint64_t> underruns{0}; // the device had no (new) audio to play
     std::atomic<uint64_t> overruns{0};
     std::atomic<float> fillMs{0.0f};
     std::atomic<float> driftPpm{0.0f};
@@ -47,47 +55,64 @@ protected:
     double engineRate_ = 48000.0;
     int maxBlock_ = 0;
     double blockSeconds_ = 0.01;
+    double pace_ = 1.0;
     std::vector<float> l_, r_;
 };
 
+// Feeds an output device through its ring. The audio waiting there (plus what
+// the device still has to play of its last read) is held at one device period
+// plus a small cushion: by the resampler, or for the clock device, which plays
+// without resampling, by the pace of the engine.
 class DeviceRenderSink final : public SinkRuntime {
 public:
     explicit DeviceRenderSink(std::shared_ptr<RenderEndpoint> endpoint,
                               ResamplerQuality quality = ResamplerQuality::Normal);
     ~DeviceRenderSink() override;
 
-    // Non-real-time: make this sink the engine clock (or not).
+    // Non-real-time: make this sink the engine clock (or not). `wake` is
+    // signalled when the device is about to run out of audio.
     void setMaster(bool master, WakeTarget* wake);
     bool isMaster() const { return master_; }
 
     void prepare(double engineRate, int maxBlock, double blockSeconds) override;
     void push(int frames) override;
+    void resync() override { primed_ = false; }
     bool clockUsable() const override;
-    bool clockNeedsData() const override;
+    double clockRatio() const override { return clockRatio_; }
+    bool clockStalled() const override;
     double latencySeconds() const override;
 
     RenderEndpoint* endpoint() const { return ep_.get(); }
     const std::shared_ptr<RenderEndpoint>& endpointPtr() const { return ep_; }
 
 private:
+    void applyTarget();
+    double level(bool& stalled);
+    void write(const float* frames, int count);
+    void collect(int count, double level);
+
     std::shared_ptr<RenderEndpoint> ep_;
+    RenderFeed* feed_ = nullptr;  // null: the endpoint reports no read times
     ResamplerQuality quality_;
     Resampler rs_;
     DriftController dc_;
-    std::vector<float> stereo_; // interleaved engine-rate input
-    std::vector<float> out_;    // interleaved stereo device-rate output
-    std::vector<float> dev_;    // interleaved device-channel output
+    std::vector<float> stereo_;   // interleaved engine-rate input
+    std::vector<float> out_;      // interleaved stereo device-rate output
+    std::vector<float> dev_;      // interleaved device-channel output
+    std::vector<float> held_;     // audio collected before the start
+    int heldFrames_ = 0;
     int devCh_ = 2;
-    bool master_ = false;
+    std::atomic<bool> master_{false};
+    WakeTarget* wake_ = nullptr;
     bool primed_ = false;
-    void applyTarget();
-    double baseTarget_ = 0.0;   // device frames
-    double targetFill_ = 0.0;   // device frames (base + adaptive margin)
-    double masterTarget_ = 0.0; // device frames
-    double overflowFill_ = 0.0;
-    double overflowExtra_ = 0.0;
+    double period_ = 480.0;       // device frames, like all levels here
+    double baseTarget_ = 0.0;     // level just before a block is added
+    double target_ = 0.0;         // current target (base + adaptive margin)
+    double trimAt_ = 0.0;         // this far above the target audio is dropped
+    double clockRatio_ = 1.0;
     AdaptiveMargin margin_;
-    uint64_t writtenTotal_ = 0; // frames written into the ring (incl. silence)
+    uint64_t writtenTotal_ = 0;   // frames written into the ring
+    uint64_t lateSeen_ = 0;       // late device wake-ups already counted
 };
 
 // Collects output in memory (tests, latency probes). Preallocated; frames

@@ -4,11 +4,11 @@
 #include <chrono>
 #include <cmath>
 #include <filesystem>
+#include <future>
 #include <thread>
 
 #include "ai/ContentVec.h"
 #include "core/Log.h"
-#include "core/Resampler.h"
 #include "core/Text.h"
 #include "session/Paths.h"
 
@@ -175,22 +175,40 @@ bool RvcVoice::load(const ModelManifest& m, bool preferGpu, int samples, std::st
         if (error) *error = "RVC voices need the ContentVec speech model. Get it in Voices > AI voice.";
         return false;
     }
-    ContentVecModel cv;
-    std::vector<uint8_t> graph;
-    const bool v1 = info_.version == "v1";
-    if (!cv.load(cvPath, error) || !cv.buildGraph(n16_ + pad16_, v1 ? 9 : 0, v1, graph, error)) return false;
-    if ((v1 ? 256 : cv.dim()) != info_.embDim) {
-        if (error) *error = "The voice and the ContentVec model don't match";
-        return false;
-    }
     // Inference gets half the processor (the audio engine and the game keep the rest).
     const int threads = std::max(2, static_cast<int>(std::thread::hardware_concurrency()) / 2);
-    if (!encoder_.create(graph, preferGpu, threads, error)) return false;
-    graph.clear();
-    graph.shrink_to_fit();
-    if (!model.buildGenerator(frames_, 0, graph, error, decFrames_ < frames_ ? decFrames_ : 0) ||
-        !voice_.create(graph, preferGpu, threads, error))
+    const bool v1 = info_.version == "v1";
+    auto makeEncoder = [&](bool half, std::string* e) {
+        ContentVecModel cv;
+        std::vector<uint8_t> graph;
+        if (!cv.load(cvPath, e)) return false;
+        if ((v1 ? 256 : cv.dim()) != info_.embDim) {
+            if (e) *e = "The voice and the ContentVec model don't match";
+            return false;
+        }
+        return cv.buildGraph(n16_ + pad16_, v1 ? 9 : 0, v1, graph, e, half) && encoder_.create(std::move(graph), preferGpu, threads, e);
+    };
+    auto makeVoice = [&](bool half, std::string* e) {
+        std::vector<uint8_t> graph;
+        return model.buildGenerator(frames_, 0, graph, e, decFrames_ < frames_ ? decFrames_ : 0, half) &&
+               voice_.create(std::move(graph), preferGpu, threads, e);
+    };
+    // Both networks at the same time: loading takes as long as the slower one.
+    auto makeBoth = [&](bool half) {
+        std::string encoderError;
+        std::future<bool> encoder = std::async(std::launch::async, [&] { return makeEncoder(half, &encoderError); });
+        const bool voiceOk = makeVoice(half, error);
+        if (encoder.get()) return voiceOk;
+        if (error) *error = encoderError;
         return false;
+    };
+    OrtRuntime& rt = OrtRuntime::instance();
+    const bool half = preferGpu && rt.ensureLoaded(error) && rt.hasGpu() && rt.gpuRunsHalf();
+    bool ready = makeBoth(half);
+    // Half precision is for the graphics card only: if it couldn't be used
+    // after all, build the networks again as usual.
+    if (half && (!ready || !encoder_.onGpu() || !voice_.onGpu())) ready = makeBoth(false);
+    if (!ready) return false;
     provider_ = voice_.provider();
     if (!m.indexPath.empty()) {
         std::string e;
@@ -200,6 +218,7 @@ bool RvcVoice::load(const ModelManifest& m, bool preferGpu, int samples, std::st
         }
     }
     x16_.assign(static_cast<size_t>(n16_ + pad16_), 0.0f);
+    to16k_.prepare(1, info_.sampleRate, 16000.0);
     phone_.assign(static_cast<size_t>(frames_) * info_.embDim, 0.0f);
     pitch_.assign(static_cast<size_t>(frames_), 1);
     pitchf_.assign(static_cast<size_t>(frames_), 0.0f);
@@ -241,9 +260,25 @@ bool RvcVoice::run(const float* in, int n, float pitchSemis, std::vector<float>&
     std::vector<float> block(static_cast<size_t>(samples_), 0.0f);
     const int take = std::min(n, samples_);
     std::copy(in + (n - take), in + n, block.begin() + (samples_ - take));
-    // 16 kHz for the speech encoder and the pitch, with a mirrored tail.
-    std::vector<float> x16 = info_.sampleRate == 16000 ? block : resampleOffline(block, 1, info_.sampleRate, 16000.0);
-    x16.resize(static_cast<size_t>(n16_), 0.0f);
+    // 16 kHz for the speech encoder and the pitch, with a mirrored tail. When
+    // this block is the last one moved on, so is its 16 kHz audio: only the
+    // end is made (with what the resampler had cut off at the old end).
+    const int hop = info_.hop;
+    std::vector<float>& x16 = x16_;
+    x16.resize(static_cast<size_t>(n16_));
+    int kept = 0;
+    if (advance_ > 0 && havePitch_ && advance_ < samples_ && static_cast<int64_t>(advance_) * 160 % hop == 0) {
+        const int moved = static_cast<int>(static_cast<int64_t>(advance_) * 160 / hop);
+        kept = std::max(0, (n16_ - moved) / 160 - kResampleFrames) * 160;
+        std::copy(x16.begin() + moved, x16.begin() + moved + kept, x16.begin());
+    }
+    // From a few frames earlier: the resampler's filter needs a run-up.
+    const int lead = std::min(kept / 160, kResampleFrames), from = kept / 160 - lead;
+    const std::vector<float> end = to16k_.run(&block[static_cast<size_t>(from) * hop], block.size() - static_cast<size_t>(from) * hop);
+    for (int k = kept; k < n16_; ++k) {
+        const size_t e = static_cast<size_t>(k - from * 160);
+        x16[static_cast<size_t>(k)] = e < end.size() ? end[e] : 0.0f;
+    }
     for (int k = 0; k < pad16_; ++k) x16.push_back(x16[static_cast<size_t>(std::max(0, n16_ - 2 - k))]);
     times_.prep = since(t);
     t = clock::now();
@@ -255,31 +290,30 @@ bool RvcVoice::run(const float* in, int n, float pitchSemis, std::vector<float>&
     times_.encoder = since(t);
     t = clock::now();
     const int D = info_.embDim;
+    int firstNear = featFrames_; // the frames from here on also have nearest features
+    std::vector<float> near;
     if (index_.loaded() && indexRate_ > 0.001f) {
         // Only where the flow runs (as RVC's real-time mode): the context
         // before it only informs the text encoder.
-        const int from = std::min((frames_ - flowFrames_) / 2, featFrames_), count = featFrames_ - from;
-        float* q = &feats_[static_cast<size_t>(from) * D];
-        std::vector<float> near(static_cast<size_t>(count) * D);
-        index_.retrieveMany(q, count, 8, near.data());
-        for (size_t i = 0; i < near.size(); ++i) q[i] = indexRate_ * near[i] + (1.0f - indexRate_) * q[i];
+        firstNear = std::min((frames_ - flowFrames_) / 2, featFrames_);
+        const int count = featFrames_ - firstNear;
+        near.resize(static_cast<size_t>(count) * D);
+        index_.retrieveMany(&feats_[static_cast<size_t>(firstNear) * D], count, 8, near.data());
     }
     times_.index = since(t);
     t = clock::now();
-    // Features to 100 a second (each twice), pitch per 10 ms.
-    for (int i = 0; i < frames_; ++i) {
-        const int f = std::min(i / 2, featFrames_ - 1);
-        std::copy_n(&feats_[static_cast<size_t>(f) * D], D, &phone_[static_cast<size_t>(i) * D]);
-    }
     // The pitch: when this block is the last one moved on, its frames up to
     // the new audio are the last block's (moved along); only the end is new.
     int firstFrame = 0;
-    if (advance_ > 0 && havePitch_) {
-        const int shift = (advance_ + info_.hop / 2) / info_.hop;
-        if (shift < frames_) {
-            std::move(f0_.begin() + shift, f0_.end(), f0_.begin());
-            firstFrame = std::max(0, frames_ - shift - kPitchReach);
-        }
+    int moved = advance_ > 0 && havePitch_ ? (advance_ + info_.hop / 2) / info_.hop : 0; // frames (0: a new start)
+    if (moved >= frames_) moved = 0;
+    if (moved > 0) {
+        for (int i = 0; i < moved; ++i) phase_ += static_cast<double>(pitchf_[static_cast<size_t>(i)]) * info_.hop / info_.sampleRate;
+        phase_ -= std::floor(phase_);
+        std::move(f0_.begin() + moved, f0_.end(), f0_.begin());
+        firstFrame = std::max(0, frames_ - moved - kPitchReach);
+    } else {
+        phase_ = 0.0;
     }
     advance_ = 0;
     trackPitch(x16, frames_, f0_, firstFrame);
@@ -290,17 +324,35 @@ bool RvcVoice::run(const float* in, int n, float pitchSemis, std::vector<float>&
         pitchf_[static_cast<size_t>(i)] = hz;
         pitch_[static_cast<size_t>(i)] = rvcCoarsePitch(hz);
     }
+    // Features to 100 a second (each twice), pulled towards the voice's own by
+    // the index: less where there is no pitch (RVC's "protect"), so consonants
+    // and breaths stay as they were said.
+    for (int i = 0; i < frames_; ++i) {
+        const int f = std::min(i / 2, featFrames_ - 1);
+        const float* said = &feats_[static_cast<size_t>(f) * D];
+        float* to = &phone_[static_cast<size_t>(i) * D];
+        std::copy_n(said, D, to);
+        if (f < firstNear) continue;
+        const float* own = &near[static_cast<size_t>(f - firstNear) * D];
+        const float pull = pitchf_[static_cast<size_t>(i)] > 0.0f ? indexRate_ : indexRate_ * unvoicedPull_;
+        for (int k = 0; k < D; ++k) to[k] += pull * (own[k] - said[k]);
+    }
     times_.pitch = since(t);
     t = clock::now();
+    // The noise of the source stays with its moment. The latent one (rnd_)
+    // stays zero: live, it only roughens the voice (docs/AI_VOICE.md).
     std::normal_distribution<float> nd(0.0f, 1.0f);
-    for (float& v : rnd_) v = nd(rng_);
-    for (float& v : noise_) v = nd(rng_);
+    const size_t stay = moved > 0 && moved < decFrames_ ? noise_.size() - static_cast<size_t>(moved) * info_.hop : 0;
+    std::move(noise_.end() - static_cast<long>(stay), noise_.end(), noise_.begin());
+    for (size_t i = stay; i < noise_.size(); ++i) noise_[i] = nd(rng_);
+    const float phase = static_cast<float>(phase_);
     const std::vector<OrtGraphSession::Input> genIn = {
         {"phone", OnnxType::Float, {1, frames_, D}, phone_.data()},
         {"pitch", OnnxType::Int64, {1, frames_}, pitch_.data()},
         {"pitchf", OnnxType::Float, {1, frames_}, pitchf_.data()},
         {"rnd", OnnxType::Float, {1, info_.inter, flowFrames_}, rnd_.data()},
         {"noise", OnnxType::Float, {1, static_cast<int64_t>(noise_.size())}, noise_.data()},
+        {"phase", OnnxType::Float, {1, 1, 1}, &phase},
     };
     if (!voice_.run(genIn, {"audio"}, res, error)) return false;
     times_.voice = since(t);

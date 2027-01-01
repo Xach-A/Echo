@@ -6,6 +6,7 @@
 #include <random>
 #include <vector>
 
+#include "core/RenderFeed.h"
 #include "core/Sinks.h"
 #include "core/Sources.h"
 
@@ -118,6 +119,7 @@ class SimRender final : public RenderEndpoint {
 public:
     explicit SimRender(bool stamps) : stamps_(stamps) {
         ring_.allocate(96000);
+        feed_.prepare(2, 48000.0, 0);
         desc_ = "sim render";
     }
     int channels() const override { return 2; }
@@ -128,24 +130,19 @@ public:
     double deviceLatencySeconds() const override { return 0.01; }
     const std::string& describe() const override { return desc_; }
     void setWakeTarget(WakeTarget*, int) override {}
-    bool flowStamp(FlowStamp& out) const override { return stamps_ && cell_.read(out); }
+    RenderFeed* feed() override { return stamps_ ? &feed_ : nullptr; }
     double flowClockNow() const override { return now; }
     void take(double at) {
         std::vector<float> buf(480 * 2);
-        const size_t got = ring_.read(buf.data(), buf.size()) / 2;
-        if (got < 480) ++dry;
-        total_ += got;
-        cell_.publish(total_, static_cast<uint32_t>(got), at);
+        feed_.read(ring_, buf.data(), 480, 480, 0, at, stats);
     }
     double now = 0.0;
-    int dry = 0;
 
 private:
     bool stamps_;
     SpscRing<float> ring_;
+    RenderFeed feed_;
     std::string desc_;
-    FlowStampCell cell_;
-    uint64_t total_ = 0;
 };
 
 DriftRun simulateRender(bool stamps, double devicePpm, double seconds, uint32_t seed) {
@@ -180,7 +177,7 @@ DriftRun simulateRender(bool stamps, double devicePpm, double seconds, uint32_t 
         }
     }
     r.meanPpm = sum / count;
-    r.underruns = sink.underruns.load() + static_cast<uint64_t>(ep->dry > 2 ? ep->dry - 2 : 0);
+    r.underruns = ep->stats.underruns.load();
     r.overruns = sink.overruns.load();
     return r;
 }
@@ -202,32 +199,33 @@ TEST_CASE("clock drift: secondary outputs track the device clock without phase w
 }
 
 TEST_CASE("clock drift: after a dropout the input keeps a wider margin, so repeat glitches do not drop out") {
-    // A jittery microphone that twice loses two whole packets (a USB glitch).
+    // A microphone whose packets arrive up to 4 ms late, and 21 ms late every
+    // 10 seconds (a busy USB hub): more than the reserve it starts with.
     auto ep = std::make_shared<SimCapture>(true);
     DeviceCaptureSource src(ep);
     src.prepare(48000.0, 480, 0.01);
     std::mt19937 rng(5);
-    std::uniform_real_distribution<double> jitter(0.0, 0.004); // up to 4 ms late
+    std::uniform_real_distribution<double> jitter(0.0, 0.004);
     const double period = 480.0 / 48000.0;
     uint64_t k = 0;
     double arrival = 0.0021;
-    uint64_t underrunsAfterFirst = 0;
+    uint64_t dropoutsBy30 = 0;
     for (int block = 0; block < 9000; ++block) { // 90 s
         const double t = block * 0.01;
         while (arrival <= t) {
-            const bool lost = (k >= 2000 && k < 2002) || (k >= 6000 && k < 6002); // at 20 s and 60 s
             ep->now = arrival;
-            if (!lost) ep->deliver(arrival);
+            ep->deliver(arrival);
             ++k;
-            arrival = 0.0021 + static_cast<double>(k) * period + jitter(rng);
+            arrival = std::max(arrival, 0.0021 + static_cast<double>(k) * period + (k % 1000 == 999 ? 0.021 : jitter(rng)));
         }
         ep->now = t;
         src.pull(480);
-        if (block == 4000) underrunsAfterFirst = src.underruns.load();
+        if (block == 3000) dropoutsBy30 = src.underruns.load();
     }
     const uint64_t total = src.underruns.load();
-    MESSAGE("dropouts after the first glitch: " << underrunsAfterFirst << ", after the second: " << total
-                                                << ", margin now " << src.marginMs.load() << " ms");
-    CHECK(underrunsAfterFirst <= 1);
-    CHECK(total == underrunsAfterFirst); // the repeat glitch is absorbed
+    MESSAGE("dropouts in the first 30 s: " << dropoutsBy30 << ", in 90 s: " << total << ", margin now "
+                                           << src.marginMs.load() << " ms");
+    CHECK(dropoutsBy30 >= 1);
+    CHECK(dropoutsBy30 <= 2);
+    CHECK(total == dropoutsBy30); // the repeat glitches are absorbed
 }

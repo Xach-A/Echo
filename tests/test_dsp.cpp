@@ -318,9 +318,11 @@ TEST_CASE("pitch detector: accurate on sines and harmonic tones, silent on noise
     CHECK_FALSE(d.analyze().voiced);
 }
 
-TEST_CASE("pitch shifter (phase vocoder): shifts by the requested interval") {
-    for (double semis : {-12.0, -5.0, 3.0, 7.0, 12.0}) {
+TEST_CASE("pitch shifter, for any sound (phase vocoder) and for a voice: shifts by the requested interval") {
+    for (float quality : {1.0f, 3.0f}) for (double semis : {-12.0, -5.0, 3.0, 7.0, 12.0}) {
+        CAPTURE(quality);
         auto e = make("pitch");
+        e->setParam("quality", quality);
         e->setParam("semitones", static_cast<float>(semis));
         e->setParam("preserve", 0.0f);
         auto y = runMono(*e, sine(440, kSr, size_t(kSr * 1.5), 0.4f));
@@ -355,16 +357,21 @@ TEST_CASE("pitch shifter: formant preservation keeps the spectral envelope") {
         }
         return best;
     };
-    auto e1 = make("pitch");
-    e1->setParam("semitones", 12.0f);
-    e1->setParam("preserve", 1.0f);
-    auto e2 = make("pitch");
-    e2->setParam("semitones", 12.0f);
-    e2->setParam("preserve", 0.0f);
-    const double kept = centroidNear(runMono(*e1, x));
-    const double moved = centroidNear(runMono(*e2, x));
-    CHECK(kept < 1400.0);
-    CHECK(moved > 1600.0);
+    for (float quality : {1.0f, 3.0f}) {
+        CAPTURE(quality);
+        auto e1 = make("pitch");
+        e1->setParam("quality", quality);
+        e1->setParam("semitones", 12.0f);
+        e1->setParam("preserve", 1.0f);
+        auto e2 = make("pitch");
+        e2->setParam("quality", quality);
+        e2->setParam("semitones", 12.0f);
+        e2->setParam("preserve", 0.0f);
+        const double kept = centroidNear(runMono(*e1, x));
+        const double moved = centroidNear(runMono(*e2, x));
+        CHECK(kept < 1400.0);
+        CHECK(moved > 1600.0);
+    }
 }
 
 TEST_CASE("granular pitch shifter: octave up") {

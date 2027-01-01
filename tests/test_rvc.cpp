@@ -26,6 +26,7 @@ using namespace echo;
 using namespace echo::test;
 
 namespace {
+const float kPhase = 0.0f; // of the pitch where a block starts
 
 std::wstring rvcData(const std::string& name) { return utf8ToWide(std::string(ECHO_TEST_DATA_DIR) + "/rvc/" + name); }
 
@@ -108,7 +109,8 @@ TEST_CASE("rvc: the voice network matches the official implementation") {
                            {"pitch", ai::OnnxType::Int64, {1, T}, pitch.data()},
                            {"pitchf", ai::OnnxType::Float, {1, T}, pitchf.data()},
                            {"rnd", ai::OnnxType::Float, {1, 16, T}, rnd.data()},
-                           {"noise", ai::OnnxType::Float, {1, T * 320}, noise.data()}},
+                           {"noise", ai::OnnxType::Float, {1, T * 320}, noise.data()},
+                           {"phase", ai::OnnxType::Float, {1, 1, 1}, &kPhase}},
                           {"audio"}, out, &err),
                     err);
     double rmsRef = 0.0;
@@ -159,7 +161,8 @@ TEST_CASE("rvc: making only the newest frames gives the same audio there as the 
                                {"pitch", ai::OnnxType::Int64, {1, T}, pitch.data()},
                                {"pitchf", ai::OnnxType::Float, {1, T}, pitchf.data()},
                                {"rnd", ai::OnnxType::Float, {1, inter, tf}, r.data()},
-                               {"noise", ai::OnnxType::Float, {1, static_cast<int64_t>(nz.size())}, nz.data()}},
+                               {"noise", ai::OnnxType::Float, {1, static_cast<int64_t>(nz.size())}, nz.data()},
+                               {"phase", ai::OnnxType::Float, {1, 1, 1}, &kPhase}},
                               {"audio"}, out, &err),
                         err);
         return out[0];
@@ -234,7 +237,8 @@ TEST_CASE("rvc: on the graphics card (DirectML) the voice network and ContentVec
                            {"pitch", ai::OnnxType::Int64, {1, T}, pitch.data()},
                            {"pitchf", ai::OnnxType::Float, {1, T}, pitchf.data()},
                            {"rnd", ai::OnnxType::Float, {1, 16, T}, rnd.data()},
-                           {"noise", ai::OnnxType::Float, {1, T * 320}, noise.data()}},
+                           {"noise", ai::OnnxType::Float, {1, T * 320}, noise.data()},
+                           {"phase", ai::OnnxType::Float, {1, 1, 1}, &kPhase}},
                           {"audio"}, out, &err),
                     err);
     const double d1 = maxAbsDiff(out[0], expected);
@@ -253,6 +257,104 @@ TEST_CASE("rvc: on the graphics card (DirectML) the voice network and ContentVec
     const double d2 = maxAbsDiff(out[0], feats);
     MESSAGE("ContentVec on the graphics card: max difference " << d2);
     CHECK(d2 < 1e-2);
+    // Both in half precision, as Echo runs them on cards that can.
+    if (!ai::OrtRuntime::instance().gpuRunsHalf()) {
+        MESSAGE("SKIPPED: this graphics card has no half precision of its own");
+        return;
+    }
+    REQUIRE_MESSAGE(model.buildGenerator(T, 0, onnx, &err, 0, true), err);
+    REQUIRE_MESSAGE(s.create(onnx, true, 2, &err), err);
+    CHECK(s.onGpu());
+    REQUIRE_MESSAGE(s.run({{"phone", ai::OnnxType::Float, {1, T, 128}, phone.data()},
+                           {"pitch", ai::OnnxType::Int64, {1, T}, pitch.data()},
+                           {"pitchf", ai::OnnxType::Float, {1, T}, pitchf.data()},
+                           {"rnd", ai::OnnxType::Float, {1, 16, T}, rnd.data()},
+                           {"noise", ai::OnnxType::Float, {1, T * 320}, noise.data()},
+                           {"phase", ai::OnnxType::Float, {1, 1, 1}, &kPhase}},
+                          {"audio"}, out, &err),
+                    err);
+    const double h1 = maxAbsDiff(out[0], expected);
+    REQUIRE_MESSAGE(cv.buildGraph(n, 0, false, cvOnnx, &err, true), err);
+    REQUIRE_MESSAGE(c.create(cvOnnx, true, 2, &err), err);
+    REQUIRE_MESSAGE(c.run({{"audio", ai::OnnxType::Float, {1, n}, audio.data()}}, {"features"}, out, &err), err);
+    const double h2 = maxAbsDiff(out[0], feats);
+    MESSAGE("in half precision: voice network " << h1 << ", ContentVec " << h2);
+    CHECK(h1 < 2e-2);
+    CHECK(h2 < 5e-2);
+}
+
+TEST_CASE("rvc: weights: half precision, both ways of writing the model, tensors stored out of order") {
+    // Every half-precision number survives a round trip.
+    for (uint32_t h = 0; h < 65536; ++h) {
+        const float f = ai::halfToFloat(static_cast<uint16_t>(h));
+        if (std::isnan(f)) continue;
+        REQUIRE(ai::floatToHalf(f) == h);
+    }
+    // Rounded to the nearest (to even in the middle), the same one by one, in
+    // bulk, and on processors without the instruction for it.
+    CHECK(ai::floatToHalf(1.0f + 1.0f / 2048.0f) == 0x3C00);
+    CHECK(ai::floatToHalf(1.0f + 3.0f / 2048.0f) == 0x3C02);
+    CHECK(ai::floatToHalf(65519.0f) == 0x7BFF);
+    CHECK(ai::floatToHalf(65520.0f) == 0x7C00);
+    std::mt19937 rng(3);
+    std::vector<float> x(4099);
+    for (float& v : x) v = std::ldexp(static_cast<float>(rng()) / 4.0e9f - 0.5f, static_cast<int>(rng() % 48) - 30);
+    std::vector<uint16_t> bulk(x.size()), basic(x.size());
+    ai::floatToHalf(x.data(), bulk.data(), x.size());
+    pretendBasicCpu(true);
+    ai::floatToHalf(x.data(), basic.data(), x.size());
+    pretendBasicCpu(false);
+    CHECK(bulk == basic);
+    for (size_t k = 0; k < x.size(); ++k) REQUIRE(bulk[k] == ai::floatToHalf(x[k]));
+
+    // finish() writes what serialize() writes.
+    ai::OnnxGraph g;
+    g.input("x", ai::OnnxType::Float, {1, 4});
+    g.output(g.op("Add", {g.op("Mul", {"x", g.scalar(2.0f)}), g.constant({1, 4}, {1.0f, 2.0f, 3.0f, 4.0f})}), "y", ai::OnnxType::Float, {1, 4});
+    const std::vector<uint8_t> kept = g.serialize();
+    CHECK(g.serialize() == kept);
+    CHECK(g.finish() == kept);
+    // Weights that are only asked for then, by several threads: the same file.
+    // (More than 16 MB, or one thread does it.)
+    const auto many = [&](bool later, bool half, int wrong = -1) {
+        ai::OnnxGraph m;
+        std::string y = m.input("x", half ? ai::OnnxType::Float16 : ai::OnnxType::Float, {1, 1000});
+        m.useHalf(half);
+        for (int k = 0; k < 18; ++k) {
+            const int64_t rows = k % 2 ? 1000 : 1;
+            const auto values = [k, rows, wrong] {
+                std::vector<float> v(static_cast<size_t>(rows * 1000 - (k == wrong)));
+                for (size_t i = 0; i < v.size(); ++i) v[i] = std::sin(static_cast<float>(i % 977) + static_cast<float>(k));
+                return v;
+            };
+            y = m.op("Add", {y, later ? m.constantLater({rows, 1000}, values) : m.constant({rows, 1000}, values())});
+        }
+        m.output(y, "y", half ? ai::OnnxType::Float16 : ai::OnnxType::Float, {1000, 1000});
+        return m.finish();
+    };
+    for (const bool half : {false, true}) {
+        const std::vector<uint8_t> file = many(false, half);
+        CHECK(file.size() > (half ? 18u : 36u) * 1000000u);
+        CHECK(many(true, half) == file);
+    }
+    CHECK(many(true, false, 5).empty()); // one gives too few
+
+    // Reading a tensor straight from the file or value by value: the same.
+    ai::TorchCheckpoint ck;
+    std::string err;
+    REQUIRE_MESSAGE(ck.open(rvcData("tiny-voice/tiny.pth"), &err), err);
+    ai::TensorRef t = ai::TorchCheckpoint::tensors(ck.root()->get("weight")).at("enc_p.emb_phone.weight");
+    std::vector<float> plain, swapped;
+    REQUIRE(ck.read(t, plain, &err));
+    std::swap(t.shape[0], t.shape[1]); // the same storage read as its transpose
+    std::swap(t.strides[0], t.strides[1]);
+    REQUIRE(ck.read(t, swapped, &err));
+    CHECK(ai::transposed(plain, 16, 128) == swapped);
+    t.offset = 16 * 128; // past the end
+    CHECK_FALSE(ck.read(t, swapped, &err));
+    std::swap(t.shape[0], t.shape[1]);
+    std::swap(t.strides[0], t.strides[1]);
+    CHECK_FALSE(ck.read(t, plain, &err));
 }
 
 TEST_CASE("rvc: an odd upsampling rate built in 2-D (for DirectML) equals the 1-D transposed convolution") {
@@ -451,38 +553,111 @@ TEST_CASE("rvc: the real-time pipeline converts blocks of voice") {
     CHECK(all[90] > all[20]); // it glides up
 }
 
-TEST_CASE("rvc: a block that moves on from the last converts the same as one converted afresh") {
+TEST_CASE("rvc: the index pulls less on sounds without a pitch, so consonants stay clear") {
     if (!ortAvailable()) return;
     ai::ModelManifest m;
     REQUIRE(ai::loadManifest(rvcData("tiny-voice"), m));
-    const int block = 32000 * 800 / 1000, step = 32000 * 150 / 1000; // 800 ms blocks, moved on by 150 ms
+    const int block = 32000 * 400 / 1000;
+    ai::RvcVoice voice;
+    std::string err;
+    REQUIRE_MESSAGE(voice.load(m, false, block, &err, rvcData("contentvec-tiny.bin")), err);
+    REQUIRE(voice.hasIndex());
+    const auto run = [&](const std::vector<float>& in, float rate, float unvoicedPull) {
+        std::vector<float> out;
+        voice.seed(7);
+        voice.setIndexRate(rate);
+        voice.setUnvoicedPull(unvoicedPull);
+        REQUIRE_MESSAGE(voice.run(in.data(), block, 0.0f, out, &err), err);
+        return out;
+    };
+    std::vector<float> hiss(static_cast<size_t>(block)), tone(static_cast<size_t>(block));
+    std::mt19937 rng(3);
+    std::uniform_real_distribution<float> noise(-0.2f, 0.2f);
+    for (size_t i = 0; i < hiss.size(); ++i) {
+        hiss[i] = noise(rng);
+        tone[i] = 0.2f * static_cast<float>(std::sin(2.0 * 3.14159265358979 * 150.0 * i / 32000.0) + 0.5 * std::sin(2.0 * 3.14159265358979 * 300.0 * i / 32000.0));
+    }
+    // On a hiss, a quarter of the pull is the same as a quarter of the index.
+    CHECK(maxAbsDiff(run(hiss, 1.0f, 0.25f), run(hiss, 0.25f, 1.0f)) < 1e-6);
+    CHECK(maxAbsDiff(run(hiss, 1.0f, 0.25f), run(hiss, 1.0f, 1.0f)) > 1e-4);
+    // On a voiced sound the index pulls in full.
+    CHECK(maxAbsDiff(run(tone, 1.0f, 0.25f), run(tone, 0.25f, 1.0f)) > 1e-4);
+}
+
+TEST_CASE("rvc: blocks that move on fit together, however far each one moves") {
+    if (!ortAvailable()) return;
+    ai::ModelManifest m;
+    REQUIRE(ai::loadManifest(rvcData("tiny-voice"), m));
+    const int ms = 32, block = 800 * ms, step = 150 * ms, made = 300 * ms; // 800 ms blocks, the newest 300 ms made
     std::vector<float> speech(static_cast<size_t>(block + step));
     double ph = 0.0;
     for (size_t i = 0; i < speech.size(); ++i) {
         ph += 2.0 * 3.14159265358979 * (130.0 + 40.0 * std::sin(i / 6000.0)) / 32000.0;
         speech[i] = 0.2f * static_cast<float>(std::sin(ph) + 0.5 * std::sin(2.0 * ph) + 0.25 * std::sin(3.0 * ph));
     }
-    // Silent where the second block starts: a fresh block can't tell the
-    // pitch of its first frames (too little audio before them), the kept one
-    // can, which would make them differ there.
-    std::fill(speech.begin(), speech.begin() + step + 3200, 0.0f);
-    ai::RvcVoice a, b;
+    ai::RvcVoice voices[3];
     std::string err;
-    REQUIRE_MESSAGE(a.load(m, false, block, &err, rvcData("contentvec-tiny.bin"), 32000 * 300 / 1000), err);
-    REQUIRE_MESSAGE(b.load(m, false, block, &err, rvcData("contentvec-tiny.bin"), 32000 * 300 / 1000), err);
-    CHECK(a.decodedSamples() == 32000 * 300 / 1000);
-    a.seed(5);
-    b.seed(5);
-    std::vector<float> outA, outB;
-    REQUIRE(a.run(speech.data(), block, 0.0f, outA, &err));
-    REQUIRE(b.run(speech.data(), block, 0.0f, outB, &err));
-    a.setAdvance(step); // a keeps the pitch it has; b tracks it all again
-    REQUIRE(a.run(speech.data() + step, block, 0.0f, outA, &err));
-    REQUIRE(b.run(speech.data() + step, block, 0.0f, outB, &err));
-    CHECK(rms(outA, 0, outA.size()) > 1e-4f);
-    CHECK(maxAbsDiff(outA, outB) < 1e-4);
-    // Only the newest 300 ms are made; the context before stays silent.
-    CHECK(rms(outA, 0, static_cast<size_t>(block - 32000 * 300 / 1000)) == 0.0f);
+    std::vector<float> out, second[3];
+    for (int k = 0; k < 3; ++k) {
+        ai::RvcVoice& v = voices[k];
+        REQUIRE_MESSAGE(v.load(m, false, block, &err, rvcData("contentvec-tiny.bin"), made), err);
+        CHECK(v.decodedSamples() == made);
+        v.seed(5);
+        REQUIRE(v.run(speech.data(), block, 3.0f, out, &err));
+        if (k == 0) v.setAdvance(step); // moves on at once
+        if (k == 1) {                   // in two steps
+            v.setAdvance(100 * ms);
+            REQUIRE(v.run(speech.data() + 100 * ms, block, 3.0f, out, &err));
+            v.setAdvance(step - 100 * ms);
+        } // the third one starts afresh
+        REQUIRE(v.run(speech.data() + step, block, 3.0f, second[k], &err));
+        CHECK(rms(second[k], static_cast<size_t>(block - made), second[k].size()) > 1e-3f);
+        // The context before what is made stays silent.
+        CHECK(rms(second[k], 0, static_cast<size_t>(block - made)) == 0.0f);
+    }
+    // The pitch, its phase and the noise belong to their moment: it doesn't
+    // matter how the voice got there. (Afresh, the noise is another.)
+    CHECK(maxAbsDiff(second[0], second[1]) < 1e-4);
+    CHECK(maxAbsDiff(second[0], second[2]) > 1e-3);
+}
+
+TEST_CASE("rvc: the pitch carries on where the last block left it") {
+    if (!ortAvailable()) return;
+    ai::RvcModel model;
+    std::string err;
+    REQUIRE_MESSAGE(model.load(rvcData("tiny-voice/tiny.pth"), &err), err);
+    const int T = 40, hop = 320, later = 7;
+    std::vector<uint8_t> onnx;
+    REQUIRE_MESSAGE(model.buildGenerator(T, 0, onnx, &err), err);
+    ai::OrtGraphSession s;
+    REQUIRE_MESSAGE(s.create(onnx, false, 2, &err), err);
+    // The same sound all the time: only the phase of the pitch moves on.
+    const float hz = 173.0f;
+    std::vector<float> phone(static_cast<size_t>(T) * 128), pitchf(static_cast<size_t>(T), hz), rnd(static_cast<size_t>(T) * 16), noise(static_cast<size_t>(T) * hop);
+    for (size_t i = 0; i < phone.size(); ++i) phone[i] = static_cast<float>(std::sin(0.7 * static_cast<double>(i % 128)));
+    const std::vector<int64_t> pitch(static_cast<size_t>(T), ai::rvcCoarsePitch(hz));
+    const auto run = [&](float phase) {
+        std::vector<std::vector<float>> out;
+        REQUIRE_MESSAGE(s.run({{"phone", ai::OnnxType::Float, {1, T, 128}, phone.data()},
+                               {"pitch", ai::OnnxType::Int64, {1, T}, pitch.data()},
+                               {"pitchf", ai::OnnxType::Float, {1, T}, pitchf.data()},
+                               {"rnd", ai::OnnxType::Float, {1, 16, T}, rnd.data()},
+                               {"noise", ai::OnnxType::Float, {1, T * hop}, noise.data()},
+                               {"phase", ai::OnnxType::Float, {1, 1, 1}, &phase}},
+                              {"audio"}, out, &err),
+                        err);
+        return out[0];
+    };
+    const float moved = static_cast<float>(std::fmod(static_cast<double>(hz) * later * hop / 32000.0, 1.0));
+    const std::vector<float> a = run(0.0f), b = run(moved), c = run(0.0f);
+    // (The middle: at the ends a block sounds different.)
+    double same = 0.0, wrong = 0.0;
+    for (size_t i = 14 * hop; i < 24 * hop; ++i) {
+        same = std::max(same, std::fabs(static_cast<double>(a[i + later * hop]) - b[i]));
+        wrong = std::max(wrong, std::fabs(static_cast<double>(a[i + later * hop]) - c[i]));
+    }
+    MESSAGE("carried on: " << same << " off, not carried on: " << wrong);
+    CHECK(same < 0.05 * wrong);
 }
 
 TEST_CASE("rvc: ContentVec is found where Echo keeps it, and checked by its SHA-256") {

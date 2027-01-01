@@ -51,7 +51,8 @@ public:
     EchoApp();
     ~EchoApp();
 
-    bool init(HWND hwnd, ID3D11Device* device, bool safeMode, std::string* error);
+    bool init(HWND hwnd, bool safeMode, std::string* error);
+    void setGraphics(ID3D11Device* device) { textures_.setDevice(device); } // before the first frame
     void frame(double now, double dt);
     // Called instead of frame() while the window is minimized/occluded.
     void idle(double now);
@@ -59,7 +60,8 @@ public:
     void onResume();
 
     // UI smoke test: renders each page and asks the host to save PNGs.
-    void startSnapshots(const std::wstring& dir);
+    // Only these screens ("voices,home"), or all.
+    void startSnapshots(const std::wstring& dir, const std::wstring& only = {});
     // Returns a path when the host should capture the frame just rendered.
     std::wstring takeCaptureRequest() {
         std::wstring p;
@@ -200,6 +202,8 @@ private:
     void drawPadEditor();
     void drawVoiceHotkeys(); // Settings > Hotkeys: voice hotkeys
     void drawAiPanel(StripModel& strip);
+    void drawGirlVoice(StripModel& strip, Effect& fx);
+    void startGirlDownload();
     void drawNoiseEchoPanel(StripModel& strip);
     void drawCleanupStatus(Effect& fx);                       // noise suppressor / echo canceller meters
     bool noiseSuppressionCheckbox(StripModel& strip, const char* label); // on/off (adds it when missing)
@@ -242,7 +246,7 @@ private:
     bool openResetPopup_ = false;
     // snapshot mode
     void snapshotStep();
-    std::wstring snapshotDir_, captureRequest_;
+    std::wstring snapshotDir_, snapshotOnly_, captureRequest_;
     int snapshotIndex_ = -1, snapshotFrame_ = 0;
     bool managePresets_ = false;
     ChainTarget selected_;
@@ -292,6 +296,12 @@ private:
     win::DownloadProgress ortProgress_;
     std::string ortError_;
     bool snapshotNoOrt_ = false; // snapshots: show the AI setup as before installing
+    // The realistic Girl Voice (on click; with ONNX Runtime if that is missing).
+    std::future<std::string> girlDownload_;
+    win::DownloadProgress girlProgress_;
+    std::string girlError_;
+    bool girlWithEngine_ = false;
+    int snapshotGirl_ = -1; // snapshots: its state (ai::GirlVoiceEffect::State)
     // Updates (Settings > About; only when the user clicks).
     struct UpdateState {
         enum Stage { Idle, Checking, UpToDate, Available, Downloading, Failed } stage = Idle;

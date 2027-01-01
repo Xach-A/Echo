@@ -17,6 +17,7 @@ EffectRegistry& EffectRegistry::instance() {
         registerSpectralEffects(*r);
         registerVoiceEffects(*r);
         registerPitchCorrectionEffects(*r);
+        registerGirlVoiceEffects(*r);
         registerAiEffects(*r);
         return r;
     }();

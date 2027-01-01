@@ -604,6 +604,49 @@ TEST_CASE("autotune: a slower retune speed takes longer to reach the note") {
     CHECK(slow > mid + 0.1);
 }
 
+TEST_CASE("pitch detector: knowing whose voice it is settles which octave, and tells hiss from a voice") {
+    // Every other period is a little different: 220 Hz to some ears, 110 to
+    // others.
+    std::vector<float> x(static_cast<size_t>(0.15 * kSr));
+    for (size_t i = 0; i < x.size(); ++i) {
+        const double t = static_cast<double>(i) / kSr;
+        double y = 0.0;
+        for (int h = 1; h <= 20; ++h) y += (h % 2 ? 0.12 : 1.0) / h * std::cos(2.0 * kPiD * 110.0 * h * t + 0.7 * h);
+        x[i] = static_cast<float>(0.1 * y);
+    }
+    const auto hears = [&](float usualHz) {
+        PitchDetector d;
+        d.prepare(kSr, 55.0, 900.0);
+        d.setThresholds(0.2f, -60.0f);
+        d.setUsual(usualHz > 0.0f ? static_cast<float>(kSr) / usualHz : 0.0f);
+        d.push(x.data(), static_cast<int>(x.size()));
+        return d.analyze();
+    };
+    MESSAGE("either 110 or 220 Hz: ", hears(0.0f).hz, " Hz without knowing, ", hears(105.0f).hz, " from a man, ", hears(230.0f).hz, " from a woman");
+    CHECK(hears(105.0f).hz == doctest::Approx(110.0).epsilon(0.02));
+    CHECK(hears(230.0f).hz == doctest::Approx(220.0).epsilon(0.02));
+    // An "s" with a whistle in it can look like a very high voice.
+    const auto taken = [&](float usualHz) { // % of the time
+        std::mt19937 rng(5);
+        std::normal_distribution<float> nd(0.0f, 0.1f);
+        Biquad sharp;
+        sharp.set(designBiquad(FilterType::BandPass, kSr, 4500.0, 40.0));
+        PitchDetector d;
+        d.prepare(kSr, 55.0, 900.0);
+        d.setThresholds(0.2f, -60.0f);
+        d.setUsual(usualHz > 0.0f ? static_cast<float>(kSr) / usualHz : 0.0f);
+        int voiced = 0;
+        for (int i = 0; i < 1000; ++i) {
+            for (int k = 0; k < 240; ++k) d.push(sharp.process(nd(rng)));
+            voiced += d.analyze().voiced ? 1 : 0;
+        }
+        return 0.1 * voiced;
+    };
+    const double unknown = taken(0.0f), man = taken(110.0f);
+    MESSAGE("hiss taken for a voice ", unknown, " % of the time, from a man ", man, " %");
+    CHECK(man < 0.6 * unknown);
+}
+
 TEST_CASE("pitch detector: tracking keeps the octave of a voice with a strong second harmonic, and follows a real leap") {
     auto tone = [](double f0, double h1, double h2, double h3) {
         std::vector<float> v(static_cast<size_t>(0.12 * kSr));

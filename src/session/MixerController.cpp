@@ -9,10 +9,15 @@
 #include "core/Text.h"
 #include "dsp/EffectRegistry.h"
 #include "dsp/NoiseSuppressorInfo.h"
+#include "session/Serialization.h"
 
 namespace echo {
 
 namespace {
+
+// The pitch effect's "quality" (dsp/effects/Voice.cpp): the old default, good
+// for any sound, and the one made for a single voice.
+constexpr float kPitchAnySound = 1.0f, kPitchVoice = 3.0f;
 
 ChainSnap makeChainSnap(const std::vector<std::shared_ptr<Effect>>& chain) {
     ChainSnap c;
@@ -101,11 +106,11 @@ void MixerController::restart() {
     else prepareAll();
 }
 
-void MixerController::replaceSession(Session s) {
+void MixerController::replaceSession(Session s, const PresetFinder& find) {
     const bool wasRunning = engine_.running() || started_;
     stop();
     session_ = std::move(s);
-    migrateSession();
+    migrateSession(find);
     assignCablesToEmptyVirtualBuses();
     if (wasRunning) start();
     else prepareAll();
@@ -381,7 +386,7 @@ void MixerController::logGlitches() {
         if (!msg.empty())
             ECHO_LOG_WARN("Audio glitch: %s: %s (extra margin now %.0f ms)", what.c_str(), msg.c_str(), marginMs);
     };
-    static const char* const kIn[] = {"engine underrun", "backlog drop", "gap while playing", "device overflow",
+    static const char* const kIn[] = {"gap (covered)", "backlog drop", "gap while playing (covered)", "device overflow",
                                       "Windows discontinuity"};
     for (auto& [key, e] : sources_) {
         if (!e.runtime || !e.endpoint) continue;
@@ -390,15 +395,15 @@ void MixerController::logGlitches() {
                                  e.endpoint->stats.discontinuities.load()};
         report(e.seen, now, kIn, 5, "input '" + e.endpoint->describe() + "'", r.marginMs.load());
     }
-    static const char* const kOut[] = {"ran dry", "overflow", "device underrun", "Windows discontinuity"};
+    static const char* const kOut[] = {"gap (covered)", "backlog drop", "device answered too late", "Windows discontinuity"};
     for (auto& [key, e] : sinks_) {
         if (!e.runtime || !e.endpoint) continue;
         const SinkRuntime& k = *e.runtime;
-        const uint64_t now[4] = {k.underruns.load(), k.overruns.load(), e.endpoint->stats.underruns.load(),
-                                 e.endpoint->stats.discontinuities.load()};
+        const EndpointStats& d = e.endpoint->stats;
+        const uint64_t now[4] = {d.underruns.load(), k.overruns.load(), d.late.load(), d.discontinuities.load()};
         report(e.seen, now, kOut, 4, "output '" + e.endpoint->describe() + "'", k.marginMs.load());
     }
-    static const char* const kEng[] = {"late blocks (timer clock)", "clock device stalled", "exceptions"};
+    static const char* const kEng[] = {"blocks skipped after a hold-up", "clock device stalled", "exceptions"};
     const EngineStats& es = engine_.stats();
     const uint64_t now[3] = {es.lateBlocks.load(), es.deviceStalls.load(), es.exceptions.load()};
     report(seenEngine_, now, kEng, 3, "engine", 0.0f);
@@ -844,6 +849,10 @@ std::shared_ptr<Effect> MixerController::addEffect(const ChainTarget& t, const s
     if (!chain || chain->size() >= static_cast<size_t>(kMaxChainLength)) return nullptr;
     auto fx = createEffect(typeId);
     if (!fx) return nullptr;
+    if (typeId == "pitch") { // made for a voice, unless this is music, a game or a mix
+        const StripModel* s = t.bus ? nullptr : session_.strip(t.id);
+        if (!s || !isMicrophoneSource(s->source)) fx->setParam("quality", kPitchAnySound);
+    }
     if (index < 0 || index > static_cast<int>(chain->size())) chain->push_back(fx);
     else chain->insert(chain->begin() + index, fx);
     chainChanged();
@@ -1028,7 +1037,7 @@ uint32_t MixerController::ensureSoundboardStrip() {
     return id;
 }
 
-void MixerController::migrateSession() {
+void MixerController::migrateSession(const PresetFinder& find) {
     if (!session_.soundboard.initialized) {
         addBuiltinPads(session_.soundboard);
         session_.soundboard.initialized = true;
@@ -1111,6 +1120,43 @@ void MixerController::migrateSession() {
         }
         dirty_ = true;
     }
+    if (session_.configVersion < 9) {
+        // The pitch shifter got a setting made for voices, clearer and half as
+        // late: microphones still at the old default (Balanced) move to it, and
+        // so do the settings kept for voices that are off at the moment.
+        for (auto& s : session_.strips)
+            if (isMicrophoneSource(s.source))
+                for (auto& e : s.chain)
+                    if (std::string(e->typeId()) == "pitch") {
+                        const int i = e->paramIndex("quality");
+                        if (i >= 0 && std::round(e->param(i)) == kPitchAnySound) e->setParam(i, kPitchVoice);
+                    }
+        for (auto& [voice, text] : session_.voiceSettings) {
+            json chain = json::parse(text, nullptr, false);
+            bool changed = false;
+            if (chain.is_array())
+                for (auto& e : chain) {
+                    if (!e.is_object() || !e.contains("type") || e["type"] != "pitch") continue;
+                    const auto ps = e.find("params");
+                    if (ps == e.end() || !ps->is_object()) continue;
+                    const auto q = ps->find("quality");
+                    if (q == ps->end() || !q->is_number() || std::round(q->get<float>()) != kPitchAnySound) continue;
+                    *q = kPitchVoice;
+                    changed = true;
+                }
+            if (changed) text = chain.dump();
+        }
+        // The Girl Voice came after 0.1.5, which leaves its effect out of the
+        // settings it saves but keeps the voice's name.
+        const std::vector<ChainPreset> builtIn = factoryChainPresets();
+        const PresetFinder echos = [&](const std::string& name) -> const ChainPreset* {
+            const auto it = std::find_if(builtIn.begin(), builtIn.end(), [&](const ChainPreset& p) { return p.name == name; });
+            return it == builtIn.end() ? nullptr : &*it;
+        };
+        if (const int n = restoreVoiceEffect(session_, "girl_voice", find ? find : echos))
+            ECHO_LOG_INFO("Session upgrade: put the Girl Voice's effect back on %d input(s), an older Echo had left it out", n);
+        dirty_ = true;
+    }
     if (session_.configVersion < 2) {
         // Noise suppression became a default part of microphone inputs. Add
         // it once to microphones of older sessions; afterwards the user's
@@ -1181,7 +1227,7 @@ const RenderEndpoint* MixerController::renderEndpointFor(uint32_t busId) const {
 }
 
 double MixerController::estimatedLatencyMs(uint32_t stripId, uint32_t busId) const {
-    double ms = engine_.blockSeconds() * 1000.0;
+    double ms = 0.0; // the block is part of the source's level
     if (const SourceRuntime* s = sourceFor(stripId)) ms += s->latencySeconds() * 1000.0;
     if (const SinkRuntime* k = sinkFor(busId)) ms += k->latencySeconds() * 1000.0;
     for (const auto& st : session_.strips)

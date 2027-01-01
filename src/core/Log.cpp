@@ -20,8 +20,9 @@ struct State {
     std::chrono::steady_clock::time_point start = std::chrono::steady_clock::now();
 };
 
+// (Never taken down: a thread may still have something to say while Echo closes.)
 State& state() {
-    static State s;
+    static State& s = *new State;
     return s;
 }
 

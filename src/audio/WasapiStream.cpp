@@ -131,7 +131,9 @@ HRESULT initExclusive(IMMDevice* dev, ComPtr<IAudioClient>& client, int preferre
 
     REFERENCE_TIME defPeriod = 0, minPeriod = 0;
     client->GetDevicePeriod(&defPeriod, &minPeriod);
-    REFERENCE_TIME period = std::max(minPeriod, static_cast<REFERENCE_TIME>(30000)); // >= 3 ms
+    // The device thread has one period to answer each buffer event. Windows
+    // wakes it up to 3-4 ms late now and then, so shorter periods crackle.
+    REFERENCE_TIME period = std::max(minPeriod, static_cast<REFERENCE_TIME>(50000)); // >= 5 ms
     HRESULT hr = client->Initialize(AUDCLNT_SHAREMODE_EXCLUSIVE, AUDCLNT_STREAMFLAGS_EVENTCALLBACK, period,
                                     period, &chosen.Format, nullptr);
     if (hr == AUDCLNT_E_BUFFER_SIZE_NOT_ALIGNED) {
@@ -314,6 +316,7 @@ HRESULT WasapiCapture::initialize() {
 
     ring_.allocate(static_cast<size_t>(format_.sampleRate * opt_.ringSeconds) * format_.channels);
     scratch_.assign(static_cast<size_t>(std::max<UINT32>(bufferFrames_, 48000)) * format_.channels, 0.0f);
+    feed_.prepare(format_.channels, format_.sampleRate);
     return client_->Start();
 }
 
@@ -344,7 +347,6 @@ void WasapiCapture::threadMain() {
     const bool sparse = isSparse();
     const DWORD timeoutMs = sparse ? 10 : 2000;
     const int ch = format_.channels;
-    bool firstPacket = true;
     HANDLE hs[2] = {stopEvent_, audioEvent_};
     for (;;) {
         const DWORD r = WaitForMultipleObjects(2, hs, FALSE, timeoutMs);
@@ -356,7 +358,8 @@ void WasapiCapture::threadMain() {
             BYTE* data = nullptr;
             UINT32 frames = 0;
             DWORD flags = 0;
-            hr = capture_->GetBuffer(&data, &frames, &flags, nullptr, nullptr);
+            UINT64 position = 0;
+            hr = capture_->GetBuffer(&data, &frames, &flags, &position, nullptr);
             if (FAILED(hr)) break;
             if (hr == AUDCLNT_S_BUFFER_EMPTY || frames == 0) {
                 capture_->ReleaseBuffer(0);
@@ -376,14 +379,9 @@ void WasapiCapture::threadMain() {
                             }
                     }
                 }
-                const size_t written = ring_.write(scratch_.data(), samples);
-                if (written < samples) stats.overruns.fetch_add(1, std::memory_order_relaxed);
-                flowTotal_ += written / static_cast<size_t>(ch);
-                flow_.publish(flowTotal_, static_cast<uint32_t>(written / static_cast<size_t>(ch)), monotonicSeconds());
+                feed_.write(ring_, scratch_.data(), static_cast<int>(frames), position,
+                            (flags & AUDCLNT_BUFFERFLAGS_DATA_DISCONTINUITY) != 0, monotonicSeconds(), stats);
             }
-            if ((flags & AUDCLNT_BUFFERFLAGS_DATA_DISCONTINUITY) && !firstPacket)
-                stats.discontinuities.fetch_add(1, std::memory_order_relaxed);
-            firstPacket = false;
             stats.frames.fetch_add(frames, std::memory_order_relaxed);
             capture_->ReleaseBuffer(frames);
             lastPacketTick_.store(nowTicksMs(), std::memory_order_relaxed);
@@ -539,6 +537,8 @@ HRESULT WasapiRender::initialize() {
     if (FAILED(hr)) return hr;
     client_->GetBufferSize(&bufferFrames_);
     periodFrames_ = std::max(16, static_cast<int>(static_cast<double>(period) * format_.sampleRate / kHnsPerSec));
+    // Shared mode: keep a second period queued in Windows, so the sound
+    // survives a late moment of either Echo thread.
     padTarget_ = exclusive ? static_cast<int>(bufferFrames_)
                            : std::min(static_cast<int>(bufferFrames_), 2 * periodFrames_);
     REFERENCE_TIME lat = 0;
@@ -547,6 +547,7 @@ HRESULT WasapiRender::initialize() {
 
     ring_.allocate(static_cast<size_t>(format_.sampleRate * opt_.ringSeconds) * format_.channels);
     scratch_.assign(static_cast<size_t>(bufferFrames_) * format_.channels, 0.0f);
+    feed_.prepare(format_.channels, format_.sampleRate, exclusive ? 0 : padTarget_ - periodFrames_);
 
     // Pre-roll one period of silence so the device starts cleanly.
     BYTE* data = nullptr;
@@ -581,11 +582,14 @@ void WasapiRender::threadMain() {
                   formatToString(format_).c_str(), periodFrames_, bufferFrames_, opt_.exclusive ? ", exclusive" : "");
 
     const int ch = format_.channels;
-    bool primed = false;
+    const int buffer = static_cast<int>(bufferFrames_);
+    WakeWatch watch;
+    watch.prepare(static_cast<double>(periodFrames_) / format_.sampleRate);
     HANDLE hs[2] = {stopEvent_, audioEvent_};
     for (;;) {
         const DWORD r = WaitForMultipleObjects(2, hs, FALSE, 2000);
         if (r == WAIT_OBJECT_0) break;
+        const double now = monotonicSeconds();
         stats.wakeups.fetch_add(1, std::memory_order_relaxed);
         UINT32 padding = 0;
         if (!opt_.exclusive) {
@@ -594,33 +598,19 @@ void WasapiRender::threadMain() {
         }
         if (r == WAIT_TIMEOUT) continue; // device paused (e.g. sleeping); keep waiting
 
-        const int avail = static_cast<int>(bufferFrames_) - static_cast<int>(padding);
-        int want = opt_.exclusive ? static_cast<int>(bufferFrames_)
-                                  : std::clamp(padTarget_ - static_cast<int>(padding), 0, avail);
-        const int ringFrames = static_cast<int>(ring_.readAvailable() / static_cast<size_t>(ch));
-        int n = std::min(want, ringFrames);
-        const int minNeeded = opt_.exclusive ? static_cast<int>(bufferFrames_)
-                                             : std::max(0, periodFrames_ - static_cast<int>(padding));
-        int silence = 0;
-        if (n < minNeeded) {
-            silence = minNeeded - n;
-            if (primed) stats.underruns.fetch_add(1, std::memory_order_relaxed);
-        }
-        const int total = n + silence;
+        // Exclusive mode swaps two buffers: the free one must be filled before
+        // the other has finished playing. Shared mode tops a queue up.
+        const int queued = static_cast<int>(padding);
+        const int want = opt_.exclusive ? buffer : std::clamp(padTarget_ - queued, 0, buffer - queued);
+        const int need = opt_.exclusive ? buffer : std::max(0, periodFrames_ - queued);
+        if (opt_.exclusive && watch.late(now) * format_.sampleRate > periodFrames_)
+            stats.late.fetch_add(1, std::memory_order_relaxed);
+        const int total = feed_.read(ring_, scratch_.data(), want, need, queued, now, stats);
         if (total > 0) {
             BYTE* data = nullptr;
             hr = render_->GetBuffer(static_cast<UINT32>(total), &data);
             if (FAILED(hr)) break;
-            if (n > 0) {
-                ring_.read(scratch_.data(), static_cast<size_t>(n) * ch);
-                floatToDevice(scratch_.data(), data, static_cast<size_t>(n) * ch, format_);
-                primed = true;
-                flowTotal_ += static_cast<uint64_t>(n);
-                flow_.publish(flowTotal_, static_cast<uint32_t>(n), monotonicSeconds());
-            }
-            if (silence > 0)
-                std::memset(data + static_cast<size_t>(n) * format_.blockAlign, 0,
-                            static_cast<size_t>(silence) * format_.blockAlign);
+            floatToDevice(scratch_.data(), data, static_cast<size_t>(total) * ch, format_);
             hr = render_->ReleaseBuffer(static_cast<UINT32>(total), 0);
             if (FAILED(hr)) break;
             stats.frames.fetch_add(static_cast<uint64_t>(total), std::memory_order_relaxed);

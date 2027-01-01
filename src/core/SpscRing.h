@@ -89,6 +89,19 @@ public:
         return n;
     }
 
+    // Consumer side: copies up to n elements, `ahead` elements further on,
+    // and leaves them where they are.
+    size_t peek(T* dst, size_t n, size_t ahead = 0) const {
+        const uint64_t t = tail_.load(std::memory_order_relaxed) + ahead;
+        const uint64_t h = head_.load(std::memory_order_acquire);
+        n = t < h ? std::min(n, static_cast<size_t>(h - t)) : 0;
+        const size_t start = static_cast<size_t>(t) & mask_;
+        const size_t first = std::min(n, capacity() - start);
+        std::memcpy(dst, buf_.data() + start, first * sizeof(T));
+        if (n > first) std::memcpy(dst + first, buf_.data(), (n - first) * sizeof(T));
+        return n;
+    }
+
     // Consumer side: drop up to n elements.
     size_t skip(size_t n) {
         const uint64_t t = tail_.load(std::memory_order_relaxed);

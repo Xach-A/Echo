@@ -648,7 +648,7 @@ TEST_CASE("latency: every effect's reported latency matches its measured delay")
     for (size_t t = 2000; t + 4000 < bursts.size(); t += 2400 + gap(rng))
         for (int i = 0; i < 2400; ++i)
             bursts[t + i] = 0.3f * static_cast<float>(std::sin(kPiD * i / 2400.0) * std::sin(2 * kPiD * 700.0 * i / kSr));
-    for (int q = 0; q < 3; ++q) {
+    for (int q = 0; q < 4; ++q) {
         auto e = makeFx("pitch");
         e->setParam("semitones", 0.0f);
         e->setParam("preserve", 0.0f);

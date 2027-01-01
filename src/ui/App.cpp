@@ -12,6 +12,7 @@
 #include <filesystem>
 
 #include "Version.h"
+#include "ai/GirlVoiceEffect.h"
 #include "audio/AudioDecoder.h"
 #include "core/Log.h"
 #include "core/WavFile.h"
@@ -41,14 +42,14 @@ EchoApp::EchoApp() = default;
 EchoApp::~EchoApp() {
     contentVecProgress_.cancel = true; // a download in progress stops (the future waits for it)
     ortProgress_.cancel = true;
+    girlProgress_.cancel = true;
     updateProgress_.cancel = true;
     vbCableProgress_.cancel = true;
 }
 
-bool EchoApp::init(HWND hwnd, ID3D11Device* device, bool safeMode, std::string* error) {
+bool EchoApp::init(HWND hwnd, bool safeMode, std::string* error) {
     hwnd_ = hwnd;
     safeMode_ = safeMode;
-    textures_.setDevice(device);
     backend_ = std::make_unique<win::WasapiBackend>();
     if (!backend_->init(error)) return false;
     mc_ = std::make_unique<MixerController>(*backend_);
@@ -64,7 +65,7 @@ bool EchoApp::init(HWND hwnd, ID3D11Device* device, bool safeMode, std::string* 
         std::vector<std::string> warnings;
         if (sessionFromJson(j, s, &warnings)) {
             mc_->session() = std::move(s);
-            mc_->migrateSession();
+            mc_->migrateSession([this](const std::string& n) { return presets_.find(n); });
             mc_->assignCablesToEmptyVirtualBuses(); // a cable installed since the last run
             loaded = true;
             for (const auto& w : warnings) ECHO_LOG_WARN("Session: %s", w.c_str());
@@ -646,8 +647,9 @@ void EchoApp::frame(double now, double dt) {
     autosave(now);
 }
 
-void EchoApp::startSnapshots(const std::wstring& dir) {
+void EchoApp::startSnapshots(const std::wstring& dir, const std::wstring& only) {
     snapshotDir_ = dir;
+    snapshotOnly_ = only.empty() ? L"" : L"," + only + L",";
     snapshotIndex_ = 0;
     snapshotFrame_ = 0;
 }
@@ -672,6 +674,10 @@ void EchoApp::snapshotStep() {
         {"wizard-7-use", 6, Page::Home, SettingsTab::Audio, nullptr, false},
         {"home", -1, Page::Home, SettingsTab::Audio, "Deep Voice", false},
         {"voices", -1, Page::Voices, SettingsTab::Audio, nullptr, false},
+        {"voices-girl", -1, Page::Voices, SettingsTab::Audio, "Girl Voice", false},
+        {"voices-girl-setup", -1, Page::Voices, SettingsTab::Audio, "Girl Voice", false},
+        {"voices-girl-quick", -1, Page::Voices, SettingsTab::Audio, "Girl Voice", false},
+        {"voices-girl-singer", -1, Page::Voices, SettingsTab::Audio, nullptr, false},
         {"voices-autotune", -1, Page::Voices, SettingsTab::Audio, "Hard Autotune", false},
         {"voices-pain", -1, Page::Voices, SettingsTab::Audio, "Pain", false},
         {"voices-singer", -1, Page::Voices, SettingsTab::Audio, "Studio Singer", false},
@@ -702,6 +708,9 @@ void EchoApp::snapshotStep() {
         {"theme-custom", -1, Page::Settings, SettingsTab::Appearance, nullptr, false},
     };
     constexpr int kCount = static_cast<int>(std::size(steps));
+    while (snapshotFrame_ == 0 && snapshotIndex_ < kCount && !snapshotOnly_.empty() &&
+           snapshotOnly_.find(L"," + utf8ToWide(steps[snapshotIndex_].file) + L",") == std::wstring::npos)
+        ++snapshotIndex_;
     if (snapshotIndex_ >= kCount) {
         quit_ = true;
         return;
@@ -721,11 +730,13 @@ void EchoApp::snapshotStep() {
         if (st.preset && mic) {
             if (const ChainPreset* p = presets_.find(st.preset)) applyVoice(*mic, p);
         }
-        if (std::strcmp(st.file, "voices-mix") == 0 && mic) {
-            voiceMix_ = true;
-            setVoices(*mic, {"Deep Voice", "Cave Echo"}, true);
-        } else if (std::strcmp(st.file, "voices-mix") != 0) {
+        const bool mix = std::strcmp(st.file, "voices-mix") == 0, girlSinger = std::strcmp(st.file, "voices-girl-singer") == 0;
+        if (!mix && !girlSinger) {
             voiceMix_ = false;
+        } else if (mic) {
+            voiceMix_ = true;
+            if (mix) setVoices(*mic, {"Deep Voice", "Cave Echo"}, true);
+            else setVoices(*mic, {"Girl Voice", "Studio Singer"}, true);
         }
         effectsOpen_ = st.effects && mic;
         if (mic) select(ChainTarget{false, mic->id});
@@ -763,6 +774,11 @@ void EchoApp::snapshotStep() {
         snapshotSingerSettings_ = std::strcmp(st.file, "voices-singer-settings") == 0;
         snapshotShowAi_ = std::strcmp(st.file, "voices-ai") == 0 || std::strcmp(st.file, "voices-ai-setup") == 0;
         snapshotNoOrt_ = std::strcmp(st.file, "voices-ai-setup") == 0;
+        using Girl = ai::GirlVoiceEffect::State;
+        snapshotGirl_ = -1;
+        if (girlSinger || std::strcmp(st.file, "voices-girl") == 0) snapshotGirl_ = static_cast<int>(Girl::Running);
+        if (std::strcmp(st.file, "voices-girl-setup") == 0) snapshotGirl_ = static_cast<int>(Girl::NeedsModel);
+        if (std::strcmp(st.file, "voices-girl-quick") == 0) snapshotGirl_ = static_cast<int>(Girl::Quick);
         if (std::strcmp(st.file, "home-dark") == 0) {
             mc_->session().ui.theme = 1;
             setDpiScale(dpi_);

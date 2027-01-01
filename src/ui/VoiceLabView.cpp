@@ -12,6 +12,7 @@
 #include <filesystem>
 
 #include "ai/AiVoiceEffect.h"
+#include "ai/GirlVoiceEffect.h"
 #include "ai/RvcVoice.h"
 #include "audio/Download.h"
 #include "audio/OrtInstall.h"
@@ -80,6 +81,13 @@ void setp(Effect& e, const char* id, float v) {
 void drawStudioSingerMore(Effect& at, Effect* toneEq, Effect* sat, Effect* comp, Effect* dbl, Effect* harm, Effect* dly, Effect* rev,
                           Effect* out, int key, int scale);
 
+// The Girl Voice isn't for songs: its network makes a melody of its own, and the
+// quick one goes by the middle of the speaker's, which a song moves
+// (docs/TESTING.md, section 6).
+void girlCantSing() {
+    pop::TextColoredWrapped(pal().warn, ICON_WARNING " Girl Voice doesn't stay on your tune. For singing, pick Feminine-style Voice instead.");
+}
+
 // The Studio Singer panel: key, autotune feel, reverb, echo and doubling up
 // front; the rest under More settings. Every control is a setting of one of
 // the voice's effects (session/StudioSinger.h), saved with the input.
@@ -94,6 +102,7 @@ void drawStudioSinger(StripModel& s, const std::string& voice, const std::string
     Effect* out = voiceEffect(s, voice, "gain");
     char v[64];
     pop::CardTitle(title.c_str());
+    if (const Effect* girl = findEffect(s, "girl_voice"); girl && !girl->bypass.load()) girlCantSing();
 
     // Key and scale (the harmony voices follow them too).
     const float half = (w - 10.0f * sc) * 0.5f;
@@ -240,6 +249,28 @@ void drawStudioSingerMore(Effect& at, Effect* toneEq, Effect* sat, Effect* comp,
     }
 }
 
+std::string signedText(float v, const char* unit);
+
+// The controls of the quick Girl Voice.
+void drawQuickGirl(Effect& fx) {
+    float st = getp(fx, "pitch");
+    if (pop::SliderRow("Pitch", signedText(st, "semitones").c_str(), "##lvpitch", &st, -8.0f, 8.0f, 0.0f))
+        setp(fx, "pitch", std::round(st * 2.0f) / 2.0f);
+    float lively = getp(fx, "lively");
+    if (pop::SliderRow("Expression", lively < 15.0f ? "Flat" : lively < 75.0f ? "Calm" : lively <= 125.0f ? "Natural" : "Lively", "##lvlively", &lively,
+                       0.0f, 200.0f, 100.0f))
+        setp(fx, "lively", std::round(lively));
+    float size = getp(fx, "size");
+    if (pop::SliderRow("Tone", size < -0.2f ? "Darker" : size > 0.2f ? "Brighter" : "Neutral", "##lvsize", &size, -2.0f, 2.0f, 0.0f))
+        setp(fx, "size", std::round(size * 10.0f) / 10.0f);
+    float breath = getp(fx, "breath");
+    if (pop::SliderRow("Breath", breath < 40.0f ? "Clear" : breath <= 130.0f ? "Natural" : "Breathy", "##lvbreath", &breath, 0.0f, 200.0f, 100.0f))
+        setp(fx, "breath", std::round(breath));
+    pop::Hint("Talk normally; there's no need to change your voice. Echo learns how you speak in the first few seconds, then remembers it.");
+    if (pop::SmallButton("Learn my voice again")) fx.loadState("");
+    Tip("For when someone else speaks, or with a new microphone");
+}
+
 std::string signedText(float v, const char* unit) {
     char buf[48];
     if (std::fabs(v) < 0.05f) std::snprintf(buf, sizeof(buf), "0 %s", unit);
@@ -274,7 +305,7 @@ const char* presetIcon(const std::string& name) {
     if (name == "Pain") return ICON_WARNING;
     if (has("Robot") || has("Whisper") || has("Alien") || has("8-bit")) return ICON_ROBOT;
     if (has("Deep") || has("Monster") || has("Giant") || has("Masculine") || has("Octave")) return ICON_DOWN;
-    if (has("Chipmunk") || has("Child") || has("Feminine")) return ICON_UP;
+    if (has("Chipmunk") || has("Child") || has("Feminine") || has("Girl")) return ICON_UP;
     if (has("Radio") || has("Telephone") || has("Walkie") || has("Megaphone") || has("Stadium") || has("DJ")) return ICON_SPEAKERS;
     if (has("Autotune") || has("Correction") || has("Singer") || has("Harmony") || has("Doubled")) return ICON_TONE;
     if (has("Cave") || has("Cathedral") || has("Underwater")) return ICON_AUDIO;
@@ -457,7 +488,6 @@ void EchoApp::drawVoiceLab() {
     if (wide) ImGui::SameLine(0, gap);
     ImGui::BeginChild("##voiceright", ImVec2(rightW, 0), ImGuiChildFlags_AutoResizeY, ImGuiWindowFlags_NoScrollbar);
     const ChainTarget t{false, target->id};
-    const double sr = mc_->engine().sampleRate();
     // Quick controls the voice's preset gives its effects ("ui" key, e.g.
     // Pain): Intensity = a distortion stage's drive, Bit-crush = an optional
     // bit-crusher. The n-th effect of a type in the preset is the n-th of that
@@ -550,10 +580,19 @@ void EchoApp::drawVoiceLab() {
     pop::BeginCard("##tune");
     Effect* pitch = findEffect(*target, "pitch");
     Effect* tune = findEffect(*target, "autotune");
+    Effect* own = findEffect(*target, "girl_voice");
     const std::string label = voiceLabel(*target);
     if (singerAt) {
         if (snapshotIndex_ >= 0) g_singerMore = snapshotSingerMore_;
         drawStudioSinger(*target, singerVoice, mixLabel, *singerAt, singerTone, singerSat);
+        if (own) {
+            pop::Divider();
+            pop::CardTitle(own->info().name);
+            drawGirlVoice(*target, *own);
+        }
+    } else if (own) {
+        pop::CardTitle(mixLabel.empty() ? own->info().name : mixLabel.c_str());
+        drawGirlVoice(*target, *own);
     } else if (pitch) {
         pop::CardTitle(("Pitch & formant · " + (mixLabel.empty() ? std::string("Custom") : mixLabel)).c_str());
         float st = pitch->param(0);
@@ -565,14 +604,13 @@ void EchoApp::drawVoiceLab() {
         bool preserve = pitch->param(3) >= 0.5f;
         if (pop::SwitchRow("Preserve formants", "Off gives the chipmunk / giant sound", &preserve, false))
             pitch->setParam(3, preserve ? 1.0f : 0.0f);
-        // Quality: the phase vocoder's window, so its delay, at this rate.
-        const int base = sr > 70000 ? 2 : sr > 35000 ? 1 : 0;
-        (void)base;
-        const char* qs[] = {"Fastest", "Balanced", "Smoothest"};
-        int q = static_cast<int>(pitch->param(4));
+        // The setting made for one voice (the parameter's 3) first, then the
+        // three for any sound (0-2).
+        const char* qs[] = {"Voice", "Fastest", "Balanced", "Smoothest"};
+        int q = (static_cast<int>(pitch->param(4)) + 1) % 4;
         pop::Label("Quality");
-        if (pop::Segmented("##quality", &q, qs, 3, ImGui::GetContentRegionAvail().x)) pitch->setParam(4, static_cast<float>(q));
-        pop::Hint("Smoother sounds better but reaches the listener a little later.");
+        if (pop::Segmented("##quality", &q, qs, 4, ImGui::GetContentRegionAvail().x)) pitch->setParam(4, static_cast<float>((q + 3) % 4));
+        pop::Hint(q == 0 ? "Clearest for one person speaking or singing." : "Also suits music and several voices at once.");
     } else if (tune) {
         pop::CardTitle(("Pitch correction · " + (mixLabel.empty() ? std::string("Custom") : mixLabel)).c_str());
         const float half = (ImGui::GetContentRegionAvail().x - 10.0f * sc) * 0.5f;
@@ -806,6 +844,105 @@ void EchoApp::drawVoiceLab() {
     ImGui::EndChild();
 }
 
+void EchoApp::startGirlDownload() {
+    girlError_.clear();
+    girlProgress_.cancel = false;
+    girlProgress_.done = 0;
+    ortProgress_.cancel = false;
+    ortProgress_.done = 0;
+    girlWithEngine_ = !ai::OrtRuntime::instance().ensureLoaded();
+    girlDownload_ = std::async(std::launch::async, [this, engine = girlWithEngine_]() {
+        std::string err;
+        std::error_code ec;
+        const std::wstring dir = paths::appDataDir() + L"\\ai";
+        std::filesystem::create_directories(dir, ec);
+        if (engine && !win::installOnnxRuntime(dir, ortProgress_, &err)) return err;
+        if (!std::filesystem::exists(ai::girlVoicePath(), ec))
+            win::downloadFile(ai::kGirlVoiceUrl, ai::girlVoicePath(), ai::kGirlVoiceBytes, ai::kGirlVoiceSha256, girlProgress_, &err);
+        return err;
+    });
+}
+
+// Girl Voice: the realistic one, with what it needs, or the quick one.
+void EchoApp::drawGirlVoice(StripModel& strip, Effect& effect) {
+    auto& fx = static_cast<ai::GirlVoiceEffect&>(effect);
+    using Fx = ai::GirlVoiceEffect;
+    using State = Fx::State;
+    const Palette& p = pal();
+    const float sc = pop::S(), w = ImGui::GetContentRegionAvail().x;
+    State state = fx.state();
+    int style = static_cast<int>(getp(fx, "style"));
+    if (snapshotGirl_ >= 0) {
+        state = static_cast<State>(snapshotGirl_);
+        style = state == State::Quick ? Fx::Quick : Fx::Realistic;
+    }
+    const char* styles[] = {"Realistic", "Quick"};
+    if (pop::Segmented("##girlstyle", &style, styles, 2, w)) setp(fx, "style", static_cast<float>(style));
+    ImGui::Dummy(ImVec2(0, 2.0f * sc));
+    // (Studio Singer's own panel says it at the top.)
+    if (const Effect* tune = findEffect(strip, "autotune"); tune && !tune->bypass.load() && tune->uiRole != "singer") girlCantSing();
+    if (style == Fx::Quick) {
+        pop::Hint("Heard right away, on any PC. Less like a real woman than Realistic.");
+        drawQuickGirl(fx);
+        return;
+    }
+    const bool downloading = girlDownload_.valid() && girlDownload_.wait_for(std::chrono::seconds(0)) != std::future_status::ready;
+    if (girlDownload_.valid() && !downloading) {
+        girlError_ = girlDownload_.get();
+        if (girlError_.empty()) toast("The realistic voice is downloaded", 1);
+        fx.retry();
+    }
+    if (downloading) {
+        const double engine = girlWithEngine_ ? static_cast<double>(win::kOrtBytes) : 0.0;
+        const double done = (girlWithEngine_ ? static_cast<double>(ortProgress_.done.load()) : 0.0) + static_cast<double>(girlProgress_.done.load());
+        const double total = engine + static_cast<double>(ai::kGirlVoiceBytes);
+        char label[64];
+        std::snprintf(label, sizeof(label), "%.0f of %.0f MB", done / 1048576.0, total / 1048576.0);
+        pop::Label("Downloading the realistic voice");
+        ImGui::ProgressBar(static_cast<float>(done / total), ImVec2(w - 84.0f * sc, 0), label);
+        ImGui::SameLine();
+        if (pop::SmallButton("Cancel##girl")) girlProgress_.cancel = ortProgress_.cancel = true;
+        pop::Hint("You can keep talking: until it's here you have the quick voice.");
+        return;
+    }
+    if (state == State::NeedsEngine || state == State::NeedsModel) {
+        pop::Caption("An AI voice that sounds like a real woman. It needs a download (1 GB) and works best with a good graphics card. "
+                     "Until then you have the quick voice.");
+        if (!girlError_.empty()) pop::TextColoredWrapped(p.bad, girlError_.c_str());
+        if (pop::Button(ICON_DOWNLOAD " Download", pop::Btn::Primary)) startGirlDownload();
+        pop::Hint("Chatterbox by Resemble AI (free, MIT license), from Hugging Face. It runs on this PC, and the women don't exist.");
+        return;
+    }
+    int woman = static_cast<int>(getp(fx, "woman"));
+    const ParamInfo& women = fx.paramInfo(fx.paramIndex("woman"));
+    pop::Label("Voice");
+    ImGui::SetNextItemWidth(w);
+    if (ImGui::Combo("##girlwoman", &woman, women.choices, static_cast<int>(women.max) + 1)) setp(fx, "woman", static_cast<float>(woman));
+    if (state == State::Problem) {
+        pop::TextColoredWrapped(p.bad, (std::string(ICON_WARNING " ") + fx.problem()).c_str());
+        if (pop::SmallButton("Try again")) fx.retry();
+        pop::Hint("Meanwhile you have the quick voice.");
+    } else if (state == State::Running) {
+        const double delay = snapshotGirl_ >= 0 ? 0.42 : fx.delay();
+        char text[96];
+        std::snprintf(text, sizeof(text), ICON_CHECK " Running. You're heard about %.1f s later.", delay);
+        pop::TextColoredWrapped(p.good, text);
+        if (fx.missed() > static_cast<uint64_t>(fx.sampleRate())) pop::Hint("While the graphics card is busy, the quick voice stands in now and then.");
+        pop::Hint("Talk normally: there's no need to change your voice, and nothing it has to learn first.");
+        const BusModel* phones = firstBus(BusKind::Physical);
+        if (phones && strip.rt->sends[phones->slot].enabled.load()) {
+            pop::Hint("You hear yourself that late, too. It's easier to talk without.");
+            if (pop::SmallButton("Stop hearing myself")) mc_->setSend(strip.id, phones->id, false);
+        }
+    } else if (state == State::Busy) {
+        pop::TextColoredWrapped(p.warn, ICON_WARNING " Your graphics card is too busy or too slow for this voice right now.");
+        pop::Hint("Meanwhile you have the quick voice. This one comes back by itself.");
+    } else {
+        pop::TextColoredWrapped(p.warn, "Getting ready...");
+        pop::Hint("Until then you have the quick voice.");
+    }
+}
+
 void EchoApp::drawAiPanel(StripModel& strip) {
     const Palette& p = pal();
     const float sc = pop::S();
@@ -961,7 +1098,7 @@ void EchoApp::drawAiPanel(StripModel& strip) {
         if (rtf > 0.9f)
             pop::TextColoredWrapped(p.bad, ICON_WARNING " This voice is too heavy for this PC: parts of your plain voice will come "
                                            "through.");
-        else if (aiFx->underrunSamples.load() > 0)
+        else if (aiFx->underrunSamples.load() > static_cast<uint64_t>(aiFx->sampleRate()))
             pop::Hint("Now and then your plain voice comes through while the PC is busy.");
     }
     const float w = std::min(ImGui::GetContentRegionAvail().x, 520.0f * sc);
@@ -985,18 +1122,8 @@ void EchoApp::drawAiPanel(StripModel& strip) {
         static const char* const names[] = {"Fastest", "Fast", "Balanced", "Smooth", "Smoothest"};
         float q = aiFx->param(rx);
         const int step = std::clamp(static_cast<int>(std::lround(q)), 0, 4);
-        // The delay: as measured once this step is loaded, estimated before.
-        const double sr = mc_->engine().sampleRate();
-        double delay = 0.0;
-        if (st == ai::AiStatus::Running && aiFx->loadedQuality.load() == step && sr > 0.0) {
-            delay = aiFx->latencySamples() / sr;
-        } else {
-            const ai::StreamPlan pl = ai::rvcStreamPlan(step);
-            const double runMs = aiFx->inferenceMs.load();
-            delay = (pl.chunkMs + std::max(pl.chunkMs * 0.25 + 60.0, 1.5 * runMs + 30.0) + pl.lookaheadMs + pl.crossfadeMs + 5.0) / 1000.0;
-        }
         char qv[64];
-        std::snprintf(qv, sizeof(qv), "%s · about %.2f s", names[step], delay);
+        std::snprintf(qv, sizeof(qv), "%s · about %.2f s", names[step], aiFx->delayWith(step));
         if (pop::SliderRow("Quality", qv, "##aiquality", &q, 0.0f, 4.0f, 2.0f, w)) aiFx->setParam(rx, std::round(q));
         pop::Hint("Smoother sounds cleaner, but you're heard a little later. Each step reloads the voice.");
     }

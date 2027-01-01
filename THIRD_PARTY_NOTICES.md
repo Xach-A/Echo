@@ -13,6 +13,7 @@ license, reproduced below.
 | RNNoise (incl. trained model weights) | 0.2 | BSD-3-Clause | Noise suppression effect (compiled into Echo.exe) |
 | Soundboard sounds (15 files) | — | CC0 1.0 (public domain) | Built-in soundboard sounds (`sounds\*.wav`, shipped next to Echo.exe) |
 | "Sad Trombone" by Sad Tromboner | — | CC BY 4.0 | Built-in soundboard sound (`sounds\sad_trombone.wav`) |
+| Six invented voices, mixed from LibriSpeech readers | — | CC BY 4.0 | The women of the realistic Girl Voice (`voices\girl-voices.safetensors`) |
 
 **Not bundled (installed separately by the user, if wanted):**
 
@@ -22,7 +23,10 @@ license, reproduced below.
 * **Virtual audio cable drivers** (for example VB-CABLE by VB-Audio, Virtual Audio Cable by
   E. Muzychenko). These are separate products under their own licenses; Echo only detects and
   uses them. Echo does not redistribute any driver.
-* **Voice models**. Echo ships no voice models. Users install models they are licensed to use.
+* **RVC voices**. Echo ships none. Users install voices they are licensed to use.
+* **Chatterbox's voice converter** (what the realistic Girl Voice runs; MIT, Copyright (c) 2025
+  Resemble AI; huggingface.co/ResembleAI/chatterbox). Downloaded only when the user clicks
+  Download, checked by SHA-256, kept in `%APPDATA%\Echo\ai`. Echo doesn't redistribute it.
 * **ContentVec** (the speech model RVC voices need; MIT; by Kaizhi Qian et al., the copy
   published by the Applio project at huggingface.co/IAHispano/Applio). Downloaded only when
   the user clicks Download ContentVec, checked by SHA-256, kept in `%APPDATA%\Echo\ai`.
@@ -35,6 +39,21 @@ Segoe MDL2 Assets and Consolas fonts installed with Windows.
 written from the published architecture of RVC (Retrieval-based Voice Conversion WebUI, MIT)
 and Applio (MIT); their code is not included. FAISS index files are read from the format
 FAISS documents; FAISS itself is not included.
+
+**The realistic Girl Voice** is run by Echo's own code (ONNX graphs built from the downloaded
+weights), written from the published program of Chatterbox (MIT, Copyright (c) 2025 Resemble AI),
+whose converter goes back to CosyVoice (Apache-2.0, Copyright (c) 2024 Alibaba Inc), Matcha-TTS
+(MIT, Copyright (c) 2023 Shivam Mehta) and S3Tokenizer (Apache-2.0,
+github.com/xingchensong/S3Tokenizer). Their code is not included. The test data in
+`tests/data/chatterbox` was made with that program and random weights. The six women don't exist:
+each is a mix of the voice prints of three to five readers of LibriSpeech (V. Panayotov, G. Chen,
+D. Povey, S. Khudanpur; CC BY 4.0, https://www.openslr.org/12), made with the converter itself
+(`voices\CREDITS.txt`).
+
+**The quick Girl Voice's average balance of a voice** (eight numbers in
+`src/dsp/VoiceColour.cpp`) was measured on LibriSpeech's test-clean set (as above), on the voices
+of Beatrice 2 (Project Beatrice, MIT) and on Windows' own. No recording and no voice of any of
+them is included.
 
 **Algorithms and published methods** implemented from the literature (no third-party code):
 RBJ Audio EQ Cookbook biquads (R. Bristow-Johnson); YIN pitch estimation (de Cheveigné &
@@ -94,8 +113,9 @@ VB-Audio welcomes donations: https://vb-audio.com/Cable/
 
 ## RNNoise
 
-Source: https://gitlab.xiph.org/xiph/rnnoise (release 0.2), vendored unmodified in
-`third_party/rnnoise` (see `VERSION.txt` there for the archive checksum).
+Source: https://gitlab.xiph.org/xiph/rnnoise (release 0.2), in `third_party/rnnoise` with one
+addition: `rnnoise_set_transform()`, which lets Echo supply its own FFT (see `VERSION.txt` there
+for this change and the archive checksum).
 
 ```
 Copyright (c) 2007-2017, 2024 Jean-Marc Valin

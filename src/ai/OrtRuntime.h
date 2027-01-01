@@ -58,6 +58,9 @@ public:
     // more): a graphics card, not built-in graphics that may be slower than
     // the CPU. New AI voices use the graphics card only then.
     bool gpuRecommended() const;
+    // The fastest card calculates in half precision natively: networks run
+    // faster there and take half the memory.
+    bool gpuRunsHalf() const;
     // The OrtApi version agreed with the DLL (older DLLs offer older ones).
     uint32_t apiVersion() const { return apiVersion_; }
     // Adds DirectML on the fastest graphics card to `opts`. Returns a name

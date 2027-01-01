@@ -21,6 +21,8 @@ void PitchDetector::prepare(double sampleRate, double minHz, double maxHz) {
     frame_.assign(static_cast<size_t>(win_ + tauMax_), 0.0f);
     diff_.assign(static_cast<size_t>(tauMax_ + 2), 0.0f);
     cmnd_.assign(static_cast<size_t>(tauMax_ + 2), 0.0f);
+    even_.assign(fullBuf_.size() / 2 + 1, 0.0f);
+    odd_.assign(fullBuf_.size() / 2 + 1, 0.0f);
     reset();
 }
 
@@ -51,7 +53,9 @@ PitchDetector::Result PitchDetector::analyze() {
     Result r;
     const int total = win_ + tauMax_;
     const int size = static_cast<int>(decBuf_.size());
-    for (int i = 0; i < total; ++i) frame_[i] = decBuf_[(decPos_ - total + i + size) % size];
+    const int start = (decPos_ - total + size) % size, first = std::min(total, size - start);
+    std::copy_n(decBuf_.data() + start, first, frame_.data());
+    std::copy_n(decBuf_.data(), total - first, frame_.data() + first);
 
     double energy = 0.0;
     for (int i = tauMax_; i < total; ++i) energy += static_cast<double>(frame_[i]) * frame_[i];
@@ -61,13 +65,10 @@ PitchDetector::Result PitchDetector::analyze() {
     // Difference function over the most recent window (lags look back).
     const float* x = frame_.data() + tauMax_;
     for (int tau = 1; tau <= tauMax_; ++tau) {
-        double d = 0.0;
+        float d = 0.0f;
         const float* y = x - tau;
-        for (int j = 0; j < win_; ++j) {
-            const double v = static_cast<double>(x[j]) - y[j];
-            d += v * v;
-        }
-        diff_[tau] = static_cast<float>(d);
+        for (int j = 0; j < win_; ++j) d += (x[j] - y[j]) * (x[j] - y[j]);
+        diff_[tau] = d;
     }
     // Cumulative mean normalised difference.
     double run = 0.0;
@@ -77,13 +78,15 @@ PitchDetector::Result PitchDetector::analyze() {
         cmnd_[tau] = run > 0 ? static_cast<float>(diff_[tau] * tau / run) : 1.0f;
     }
     int best = -1;
-    if (prior_ > 0.0f) {
-        const double priorDec = prior_ / dec_;
+    if (prior_ > 0.0f || usual_ > 0.0f) {
+        const double priorDec = prior_ / dec_, usualDec = usual_ / dec_;
         double bestScore = 1e9;
         for (int tau = tauMin_ + 1; tau < tauMax_; ++tau) {
             const float v = cmnd_[tau];
             if (v >= 0.45f || v > cmnd_[tau - 1] || v > cmnd_[tau + 1]) continue; // a dip, clearly periodic
-            double score = v + 0.15 * std::abs(std::log2(tau / priorDec));
+            double score = v;
+            if (priorDec > 0.0) score += 0.15 * std::abs(std::log2(tau / priorDec));
+            if (usualDec > 0.0) score += 0.2 * std::max(0.0, std::abs(std::log2(tau / usualDec)) - 0.5);
             // A dip at two, three or four times a nearly as deep one is that
             // one's multiple (the voice went up), not the period.
             bool multiple = false;
@@ -131,15 +134,24 @@ PitchDetector::Result PitchDetector::analyze() {
         int bestT = static_cast<int>(std::lround(periodFull));
         double dv[64];
         const int count = std::min(63, hi - lo + 1);
+        // Every other sample counts, so split the recent past into its even
+        // and odd samples: a shift by tau then reads one of the two in a row.
+        const int terms = std::max(0, (wFull + 1) / 2);
+        const int pairs = std::min(static_cast<int>(even_.size()), terms + (lo + count) / 2 + 1);
+        for (int k = 0, i = fullPos_ - 1; k < pairs; ++k) {
+            if (i < 0) i += fsize;
+            even_[k] = fullBuf_[i];
+            if (--i < 0) i += fsize;
+            odd_[k] = fullBuf_[i];
+            --i;
+        }
         for (int k = 0; k < count; ++k) {
             const int tau = lo + k;
-            double d = 0.0;
-            for (int j = 0; j < wFull; j += 2) {
-                const int i0 = (fullPos_ - 1 - j + fsize) % fsize;
-                const int i1 = (fullPos_ - 1 - j - tau + 2 * fsize) % fsize;
-                const double v = static_cast<double>(fullBuf_[i0]) - fullBuf_[i1];
-                d += v * v;
-            }
+            const float* now = even_.data();
+            const float* before = (tau % 2 ? odd_.data() : even_.data()) + tau / 2;
+            float sum = 0.0f;
+            for (int j = 0; j < terms; ++j) sum += (now[j] - before[j]) * (now[j] - before[j]);
+            const double d = sum;
             dv[k] = d;
             if (d < bestD) {
                 bestD = d;
@@ -156,7 +168,8 @@ PitchDetector::Result PitchDetector::analyze() {
         periodFull = refined;
     }
 
-    const bool periodic = cmnd_[best] < std::max(threshold_ * 2.0f, 0.3f);
+    const double tooHigh = usual_ > 0.0f && periodFull > 0.0 ? 0.2 * std::max(0.0, std::log2(usual_ / periodFull) - 1.2) : 0.0;
+    const bool periodic = cmnd_[best] + tooHigh < std::max(threshold_ * 2.0f, 0.3f);
     if (!periodic || periodFull <= 0.0) return r;
     r.periodSamples = static_cast<float>(periodFull);
     r.hz = static_cast<float>(sr_ / periodFull);

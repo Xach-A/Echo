@@ -4,6 +4,7 @@
 #include <cmath>
 
 #include "core/Common.h"
+#include "core/Simd.h"
 #include "core/Smoothing.h"
 
 namespace echo {
@@ -26,11 +27,12 @@ void LookaheadLimiter::reset() {
     dpos_ = 0;
     dqHead_ = dqTail_ = 0;
     sampleIndex_ = 0;
-    env_ = 1.0f;
+    drop_ = 0.0f;
     std::fill(box_.begin(), box_.end(), 1.0f);
     boxPos_ = 0;
     boxSum_ = static_cast<double>(look_);
     boxRefresh_ = 0;
+    calm_ = 2 * look_;
     grDb_ = 0.0f;
 }
 
@@ -48,6 +50,18 @@ void LookaheadLimiter::process(float* const* ch, int numCh, int n) {
     const float ceil = ceiling_;
     float minGain = 1.0f;
 
+    // Nothing to limit, now or within the look-ahead: only the delay.
+    const bool quiet = simd::peak(x0, n) <= ceil && (!x1 || simd::peak(x1, n) <= ceil);
+    if (quiet && calm_ >= 2 * look_) {
+        int pos = dpos_;
+        simd::delay(d0, look_, pos, x0, n);
+        if (x1) simd::delay(d1, look_, dpos_, x1, n);
+        dpos_ = pos;
+        grDb_ = 0.0f;
+        return;
+    }
+    const float before = drop_;
+
     for (int i = 0; i < n; ++i) {
         float pk = std::fabs(x0[i]);
         if (x1) pk = std::max(pk, std::fabs(x1[i]));
@@ -55,22 +69,25 @@ void LookaheadLimiter::process(float* const* ch, int numCh, int n) {
 
         // Sliding minimum over the last look_+1 required gains.
         while (dqHead_ != dqTail_) {
-            const int back = (dqTail_ - 1 + dqCap_) % dqCap_;
+            const int back = (dqTail_ == 0 ? dqCap_ : dqTail_) - 1;
             if (dqVal_[back] >= req) dqTail_ = back;
             else break;
         }
         dqVal_[dqTail_] = req;
         dqIdx_[dqTail_] = sampleIndex_;
-        dqTail_ = (dqTail_ + 1) % dqCap_;
-        while (dqIdx_[dqHead_] < sampleIndex_ - look_) dqHead_ = (dqHead_ + 1) % dqCap_;
-        const float hold = dqVal_[dqHead_];
+        if (++dqTail_ == dqCap_) dqTail_ = 0;
+        while (dqIdx_[dqHead_] < sampleIndex_ - look_)
+            if (++dqHead_ == dqCap_) dqHead_ = 0;
+        const float hold = 1.0f - dqVal_[dqHead_];
 
         // Instant attack, exponential release.
-        env_ = hold < env_ ? hold : hold + releaseCoeff_ * (env_ - hold);
+        drop_ = hold > drop_ ? hold : hold + releaseCoeff_ * (drop_ - hold);
+        if (drop_ - hold < 1e-7f) drop_ = hold; // fully released (-140 dB)
+        const float env = 1.0f - drop_;
 
         // Box filter: turns the step into a ramp that completes on time.
-        boxSum_ += static_cast<double>(env_) - box_[boxPos_];
-        box_[boxPos_] = env_;
+        boxSum_ += static_cast<double>(env) - box_[boxPos_];
+        box_[boxPos_] = env;
         if (++boxPos_ == look_) boxPos_ = 0;
         float g = static_cast<float>(boxSum_ / look_);
         g = std::min(g, 1.0f);
@@ -101,6 +118,13 @@ void LookaheadLimiter::process(float* const* ch, int numCh, int n) {
         boxRefresh_ = 0;
     }
     grDb_ = gainToDb(minGain);
+    // Calm once every value the look-ahead and the ramp still hold is 1.
+    calm_ = quiet && before == 0.0f && drop_ == 0.0f ? calm_ + n : 0;
+    if (calm_ >= 2 * look_) {
+        std::fill(box_.begin(), box_.end(), 1.0f);
+        boxSum_ = look_;
+        dqHead_ = dqTail_ = 0;
+    }
 }
 
 } // namespace echo

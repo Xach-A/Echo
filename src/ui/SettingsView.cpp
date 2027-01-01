@@ -406,7 +406,7 @@ void EchoApp::drawSettings() {
             Session in;
             std::vector<std::string> warn;
             if (loadJsonFile(paths::appDataDir() + L"\\session-import.json", j, &err, false) && sessionFromJson(j, in, &warn)) {
-                mc_->replaceSession(std::move(in));
+                mc_->replaceSession(std::move(in), [this](const std::string& n) { return presets_.find(n); });
                 pendingEngineInit_ = false;
                 toast("Settings imported", 1);
             } else {
@@ -473,10 +473,10 @@ void EchoApp::drawSettings() {
         ImGui::Dummy(ImVec2(0, 2.0f * sc));
         ImGui::BulletText("No accounts, subscriptions, ads or telemetry.");
         ImGui::BulletText("Audio is processed only on this computer, and nothing is uploaded.");
-        ImGui::BulletText("Echo goes online only when you click Install VB-CABLE, Install the AI engine, Download ContentVec or "
+        ImGui::BulletText("Echo goes online only when you click Install VB-CABLE, Install the AI engine, a voice's Download or "
                           "Check for updates.");
         ImGui::BulletText("Nothing is recorded unless you press Record.");
-        ImGui::BulletText("AI voices use Microsoft's ONNX Runtime only if you install it, with voices you add yourself.");
+        ImGui::BulletText("AI voices run on this PC too, with Microsoft's ONNX Runtime, only if you install them.");
         ImGui::BulletText("Logs are plain text files in your app data folder, for fixing problems.");
         pop::EndCard();
         break;

@@ -15,9 +15,12 @@
 #include <chrono>
 #include <cstdio>
 #include <filesystem>
+#include <future>
 #include <string>
 
 #include "Version.h"
+#include "ai/GirlVoiceEffect.h"
+#include "app/WindowCover.h"
 #include "core/Log.h"
 #include "core/Text.h"
 #include "imgui.h"
@@ -125,32 +128,47 @@ void cleanupRenderTarget() {
     }
 }
 
-bool createDevice(HWND hwnd) {
-    DXGI_SWAP_CHAIN_DESC sd{};
-    sd.BufferCount = 2;
-    sd.BufferDesc.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
-    sd.BufferUsage = DXGI_USAGE_RENDER_TARGET_OUTPUT;
-    sd.OutputWindow = hwnd;
-    sd.SampleDesc.Count = 1;
-    sd.Windowed = TRUE;
-    sd.SwapEffect = DXGI_SWAP_EFFECT_FLIP_DISCARD;
+// The graphics driver takes longer to start than everything else together, so
+// it starts first, on a thread of its own, while the window and the audio get
+// going. Falls back to software drawing.
+struct Graphics {
+    ID3D11Device* device = nullptr;
+    ID3D11DeviceContext* context = nullptr;
+};
+Graphics openGraphics(D3D_DRIVER_TYPE type) {
     const D3D_FEATURE_LEVEL levels[] = {D3D_FEATURE_LEVEL_11_0, D3D_FEATURE_LEVEL_10_0};
     D3D_FEATURE_LEVEL got;
-    HRESULT hr = D3D11CreateDeviceAndSwapChain(nullptr, D3D_DRIVER_TYPE_HARDWARE, nullptr, 0, levels, 2,
-                                               D3D11_SDK_VERSION, &sd, &g_swapChain, &g_device, &got, &g_context);
-    if (FAILED(hr)) {
-        // Older systems / remote sessions: legacy swap effect, then software.
-        sd.SwapEffect = DXGI_SWAP_EFFECT_DISCARD;
-        sd.BufferCount = 1;
-        hr = D3D11CreateDeviceAndSwapChain(nullptr, D3D_DRIVER_TYPE_HARDWARE, nullptr, 0, levels, 2, D3D11_SDK_VERSION,
-                                           &sd, &g_swapChain, &g_device, &got, &g_context);
-        if (FAILED(hr))
-            hr = D3D11CreateDeviceAndSwapChain(nullptr, D3D_DRIVER_TYPE_WARP, nullptr, 0, levels, 2, D3D11_SDK_VERSION,
-                                               &sd, &g_swapChain, &g_device, &got, &g_context);
+    Graphics g;
+    if (FAILED(D3D11CreateDevice(nullptr, type, nullptr, 0, levels, 2, D3D11_SDK_VERSION, &g.device, &got, &g.context))) g = Graphics{};
+    return g;
+}
+
+bool createSwapChain(HWND hwnd) {
+    IDXGIDevice* dxgi = nullptr;
+    IDXGIAdapter* adapter = nullptr;
+    IDXGIFactory* factory = nullptr;
+    if (g_device && SUCCEEDED(g_device->QueryInterface(IID_PPV_ARGS(&dxgi))) && SUCCEEDED(dxgi->GetAdapter(&adapter)) &&
+        SUCCEEDED(adapter->GetParent(IID_PPV_ARGS(&factory)))) {
+        DXGI_SWAP_CHAIN_DESC sd{};
+        sd.BufferCount = 2;
+        sd.BufferDesc.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
+        sd.BufferUsage = DXGI_USAGE_RENDER_TARGET_OUTPUT;
+        sd.OutputWindow = hwnd;
+        sd.SampleDesc.Count = 1;
+        sd.Windowed = TRUE;
+        sd.SwapEffect = DXGI_SWAP_EFFECT_FLIP_DISCARD;
+        if (FAILED(factory->CreateSwapChain(g_device, &sd, &g_swapChain))) {
+            // Older systems / remote sessions: legacy swap effect.
+            g_swapChain = nullptr;
+            sd.SwapEffect = DXGI_SWAP_EFFECT_DISCARD;
+            sd.BufferCount = 1;
+            if (FAILED(factory->CreateSwapChain(g_device, &sd, &g_swapChain))) g_swapChain = nullptr;
+        }
     }
-    if (FAILED(hr)) return false;
-    createRenderTarget();
-    return true;
+    if (factory) factory->Release();
+    if (adapter) adapter->Release();
+    if (dxgi) dxgi->Release();
+    return g_swapChain != nullptr;
 }
 
 void cleanupDevice() {
@@ -161,6 +179,20 @@ void cleanupDevice() {
     g_swapChain = nullptr;
     g_context = nullptr;
     g_device = nullptr;
+}
+
+bool createDevice(HWND hwnd, const Graphics& hardware) {
+    g_device = hardware.device;
+    g_context = hardware.context;
+    if (!createSwapChain(hwnd)) {
+        cleanupDevice();
+        const Graphics software = openGraphics(D3D_DRIVER_TYPE_WARP);
+        g_device = software.device;
+        g_context = software.context;
+        if (!createSwapChain(hwnd)) return false;
+    }
+    createRenderTarget();
+    return true;
 }
 
 // Saves the current back buffer as PNG (UI snapshot tests and docs).
@@ -387,6 +419,7 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE, LPWSTR cmdLine, int showCmd)
     SetUnhandledExceptionFilter(crashHandler);
     echo::log::init(echo::paths::logFile());
     ECHO_LOG_INFO("---- %s %s starting ----", ECHO_APP_NAME, ECHO_VERSION_STRING);
+    std::future<Graphics> graphics = std::async(std::launch::async, openGraphics, D3D_DRIVER_TYPE_HARDWARE);
 
     if (resetSettings) {
         std::error_code ec;
@@ -463,12 +496,38 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE, LPWSTR cmdLine, int showCmd)
     BOOL dark = TRUE;
     DwmSetWindowAttribute(hwnd, 20 /*DWMWA_USE_IMMERSIVE_DARK_MODE*/, &dark, sizeof(dark));
 
-    if (!createDevice(hwnd)) {
+    IMGUI_CHECKVERSION();
+    ImGui::CreateContext();
+    ImGuiIO& io = ImGui::GetIO();
+    io.ConfigFlags |= ImGuiConfigFlags_NavEnableKeyboard | ImGuiConfigFlags_DockingEnable;
+    static std::string iniPath = echo::wideToUtf8(echo::paths::imguiIniFile());
+    io.IniFilename = iniPath.c_str();
+    io.ConfigWindowsMoveFromTitleBarOnly = true;
+    ImGui_ImplWin32_Init(hwnd);
+    echo::ui::loadFonts();
+
+    const echo::ai::GirlVoiceThreads endsLast;
+    echo::ui::EchoApp app;
+    g_app = &app;
+    std::string err;
+    const float windowDpi = GetDpiForWindow(hwnd) / 96.0f;
+    echo::ui::applyTheme(echo::ui::ThemeChoice{}, windowDpi, 1.0f);
+    if (!app.init(hwnd, safeMode, &err)) {
+        MessageBoxW(hwnd, (L"Audio system initialisation failed:\n" + echo::utf8ToWide(err)).c_str(), ECHO_APP_NAME_W,
+                    MB_ICONERROR);
+        ECHO_LOG_ERROR("Init failed: %s", err.c_str());
+    }
+    app.setDpiScale(windowDpi);
+    // The audio runs; now the picture.
+    if (!createDevice(hwnd, graphics.get())) {
         cleanupDevice();
+        app.shutdown();
         MessageBoxW(hwnd, L"Could not initialise Direct3D 11. Please update your graphics driver.", ECHO_APP_NAME_W,
                     MB_ICONERROR);
         return 1;
     }
+    ImGui_ImplDX11_Init(g_device, g_context);
+    app.setGraphics(g_device);
     if (startMinimized && closeToTray && snapshotDir.empty()) {
         // Started with Windows and set to live in the tray: no window yet.
         trayAdd(hwnd);
@@ -480,37 +539,22 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE, LPWSTR cmdLine, int showCmd)
     }
     UpdateWindow(hwnd);
 
-    IMGUI_CHECKVERSION();
-    ImGui::CreateContext();
-    ImGuiIO& io = ImGui::GetIO();
-    io.ConfigFlags |= ImGuiConfigFlags_NavEnableKeyboard | ImGuiConfigFlags_DockingEnable;
-    static std::string iniPath = echo::wideToUtf8(echo::paths::imguiIniFile());
-    io.IniFilename = iniPath.c_str();
-    io.ConfigWindowsMoveFromTitleBarOnly = true;
-    ImGui_ImplWin32_Init(hwnd);
-    ImGui_ImplDX11_Init(g_device, g_context);
-    echo::ui::loadFonts();
-
-    echo::ui::EchoApp app;
-    g_app = &app;
-    std::string err;
-    const float windowDpi = GetDpiForWindow(hwnd) / 96.0f;
-    echo::ui::applyTheme(echo::ui::ThemeChoice{}, windowDpi, 1.0f);
-    if (!app.init(hwnd, g_device, safeMode, &err)) {
-        MessageBoxW(hwnd, (L"Audio system initialisation failed:\n" + echo::utf8ToWide(err)).c_str(), ECHO_APP_NAME_W,
-                    MB_ICONERROR);
-        ECHO_LOG_ERROR("Init failed: %s", err.c_str());
+    if (!snapshotDir.empty()) {
+        std::wstring only;
+        if (const size_t pos = args.find(L"--only="); pos != std::wstring::npos) only = args.substr(pos + 7, args.find(L' ', pos) - pos - 7);
+        app.startSnapshots(snapshotDir, only);
     }
-    app.setDpiScale(windowDpi);
-    if (!snapshotDir.empty()) app.startSnapshots(snapshotDir);
 
     double last = nowSeconds();
     // Frame pacing: Present(1) alone would draw at the monitor's refresh rate
     // (144 Hz+ on many screens). Meters and controls do not need more than
-    // 60 fps in front and 30 fps behind other windows.
+    // 60 fps in front and 30 fps next to other windows. Hidden behind them,
+    // 4 are enough (for anyone who shares or records the window).
     HANDLE frameTimer = CreateWaitableTimerExW(nullptr, nullptr, CREATE_WAITABLE_TIMER_HIGH_RESOLUTION, TIMER_ALL_ACCESS);
     if (!frameTimer) frameTimer = CreateWaitableTimerW(nullptr, FALSE, nullptr);
     double nextFrame = last;
+    bool covered = false;
+    double coverChecked = last;
     double fpsWindowStart = last, frameMsSum = 0.0;
     int fpsFrames = 0;
     bool fpsLogged = false;
@@ -524,8 +568,6 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE, LPWSTR cmdLine, int showCmd)
         }
         if (done || app.quitRequested()) break;
         const double now = nowSeconds();
-        const double dt = now - last;
-        last = now;
         if (g_resumePending && now >= g_resumeAt) {
             g_resumePending = false;
             app.onResume();
@@ -541,6 +583,18 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE, LPWSTR cmdLine, int showCmd)
             continue;
         }
         g_occluded = false;
+        const bool foreground = GetForegroundWindow() == hwnd;
+        if (foreground) {
+            covered = false;
+        } else if (now - coverChecked >= 0.2) {
+            coverChecked = now;
+            covered = echo::coveredByOthers(hwnd);
+        }
+        if (covered && snapshotDir.empty() && now < last + 0.25) {
+            app.idle(now);
+            MsgWaitForMultipleObjects(0, nullptr, FALSE, 30, QS_ALLINPUT);
+            continue;
+        }
         if (g_resizeW && g_resizeH) {
             cleanupRenderTarget();
             g_swapChain->ResizeBuffers(0, g_resizeW, g_resizeH, DXGI_FORMAT_UNKNOWN, 0);
@@ -549,7 +603,6 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE, LPWSTR cmdLine, int showCmd)
         }
         // Wait for this frame's slot (input is handled on the next pass).
         {
-            const bool foreground = GetForegroundWindow() == hwnd;
             const double interval = foreground ? 1.0 / 60.0 : 1.0 / 30.0;
             const double t = nowSeconds();
             if (nextFrame > t + interval) nextFrame = t; // clock jump / long stall
@@ -567,8 +620,10 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE, LPWSTR cmdLine, int showCmd)
         const double frameStart = nowSeconds();
         ImGui_ImplDX11_NewFrame();
         ImGui_ImplWin32_NewFrame();
+        if (!snapshotDir.empty()) ImGui::GetIO().AddMousePosEvent(-FLT_MAX, -FLT_MAX); // (a pointer over it would open a tooltip)
         ImGui::NewFrame();
-        app.frame(now, dt);
+        app.frame(now, std::min(now - last, 0.5)); // (after hours in the background too)
+        last = now;
         ImGui::Render();
         const ImVec4 bg = echo::ui::toVec4(echo::ui::pal().bg);
         const float clear[4] = {bg.x, bg.y, bg.z, 1.0f};

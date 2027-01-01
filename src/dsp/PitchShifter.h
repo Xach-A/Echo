@@ -63,6 +63,7 @@ private:
     float alignedDelay(float nominal, float otherDelay, float ratio, float grain);
 
     DelayLine line_;
+    std::vector<float> compare_; // the stretches alignedDelay() compares
     float delay_[2] = {0.0f, 0.0f};
     float phase_ = 0.0f;  // tap 0 window position; tap 1 is offset by 0.5
     float search_ = 480.0f;

@@ -172,7 +172,22 @@ void StripRuntime::process(const SourceRuntime* src, const ChainSnap& chain, int
     float* oR = postR_.data();
     float* rL = rawL_.data();
     float* rR = rawR_.data();
-    for (int i = 0; i < n; ++i) {
+    const bool steady = !muteSm_.isSmoothing() && !faderSm_.isSmoothing() && !panLSm_.isSmoothing() && !panRSm_.isSmoothing();
+    if (steady) {
+        const float m = muteSm_.current(), f = faderSm_.current() * m;
+        const float fL = f * panLSm_.current(), fR = f * panRSm_.current();
+        for (int i = 0; i < n; ++i) {
+            rL[i] *= m;
+            pL[i] = L[i] * m;
+            oL[i] = L[i] * fL;
+        }
+        for (int i = 0; i < n; ++i) {
+            rR[i] *= m;
+            pR[i] = R[i] * m;
+            oR[i] = R[i] * fR;
+        }
+    }
+    for (int i = 0; i < n && !steady; ++i) {
         const float m = muteSm_.next();
         const float f = faderSm_.next() * m;
         rL[i] *= m;
@@ -241,10 +256,18 @@ void BusRuntime::process(const ChainSnap& chain, float* l, float* r, int n) {
     }
     muteSm_.setTarget(mute.load(std::memory_order_relaxed) ? 0.0f : 1.0f);
     faderSm_.setTarget(dbToGain(faderDb.load(std::memory_order_relaxed)));
-    for (int i = 0; i < n; ++i) {
-        const float g = faderSm_.next() * muteSm_.next();
-        l[i] *= g;
-        r[i] *= g;
+    if (!faderSm_.isSmoothing() && !muteSm_.isSmoothing()) {
+        const float g = faderSm_.current() * muteSm_.current();
+        for (int i = 0; i < n && g != 1.0f; ++i) {
+            l[i] *= g;
+            r[i] *= g;
+        }
+    } else {
+        for (int i = 0; i < n; ++i) {
+            const float g = faderSm_.next() * muteSm_.next();
+            l[i] *= g;
+            r[i] *= g;
+        }
     }
     if (limiterEnabled.load(std::memory_order_relaxed)) {
         limiter_.setCeilingDb(limiterCeilingDb.load(std::memory_order_relaxed));

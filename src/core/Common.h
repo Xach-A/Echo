@@ -44,6 +44,11 @@ inline bool isFiniteSample(float x) { return std::isfinite(x); }
 // 100x and cause dropouts.
 void enableFlushDenormals();
 
+// Whether this PC's processor (and Windows) can run AVX2 and FMA code. Echo
+// itself only needs SSE4.1; the busiest loops have a wider version too.
+bool cpuHasAvx2();
+void pretendBasicCpu(bool on); // for tests: run what older processors would
+
 // Monotonic high-resolution clock in seconds (QueryPerformanceCounter).
 double monotonicSeconds();
 

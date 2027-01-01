@@ -6,10 +6,10 @@
 // snapshots are freed on the UI thread once the engine has completed two
 // further blocks, so the audio thread never frees memory or takes a lock.
 //
-// Clocking: if the snapshot names a master sink whose device is running, the
-// engine is paced by that device (it wakes when the device has consumed
-// data). Otherwise a high-resolution waitable timer paces it. All other
-// devices are kept in sync by adaptive resampling.
+// Clocking: a high-resolution timer starts the blocks at even intervals. If
+// the snapshot names a master sink whose device is running, the intervals
+// follow that device's clock (see DeviceRenderSink), so it needs no
+// resampling. All other devices are kept in sync by adaptive resampling.
 #pragma once
 
 #include <atomic>
@@ -70,8 +70,8 @@ struct EngineStats {
     std::atomic<float> cpuPeak{0.0f};       // max since last read
     std::atomic<float> blockMicros{0.0f};   // last block processing time
     std::atomic<uint64_t> blocks{0};
-    std::atomic<uint64_t> lateBlocks{0};    // timer mode: blocks dropped to catch up
-    std::atomic<uint64_t> deviceStalls{0};  // master device stopped waking us
+    std::atomic<uint64_t> lateBlocks{0};    // blocks skipped after a long hold-up
+    std::atomic<uint64_t> deviceStalls{0};  // times the master device stopped taking audio
     std::atomic<uint64_t> exceptions{0};
     std::atomic<int> clockMode{static_cast<int>(ClockMode::Stopped)};
 };
@@ -115,6 +115,7 @@ public:
 private:
     void threadMain();
     void processBlockImpl(GraphSnapshot* g, int n);
+    void followMaster(const SinkRuntime* master);
 
     int sampleRate_ = 48000;
     int blockSize_ = 480;
@@ -128,6 +129,9 @@ private:
     std::atomic<uint64_t> epoch_{0};
     std::atomic<uint64_t> framesProcessed_{0};
     std::atomic<bool> micGate_{true};
+    double pace_ = 1.0;     // engine thread: block interval relative to nominal
+    bool resync_ = false;   // engine thread: blocks were skipped
+    bool stalled_ = false;  // engine thread: the master device takes no audio
 
     std::vector<float> busBuf_; // kMaxBuses * 2 * kMaxBlockSize
     BusAccumulators acc_;

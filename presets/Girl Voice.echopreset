@@ -1,0 +1,21 @@
+{
+  "category": "Voice changer",
+  "chain": [
+    {
+      "bypass": false,
+      "params": {},
+      "type": "girl_voice"
+    },
+    {
+      "bypass": false,
+      "params": {
+        "ceiling": -1.0
+      },
+      "type": "limiter"
+    }
+  ],
+  "description": "Turns any voice into a young woman's: realistic, with AI on your graphics card, or quick.",
+  "format": "echo.chain-preset",
+  "name": "Girl Voice",
+  "version": 1
+}

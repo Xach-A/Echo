@@ -8,6 +8,7 @@
 #include <cstdint>
 
 #include "core/Common.h"
+#include "core/Simd.h"
 
 namespace echo {
 
@@ -19,25 +20,14 @@ struct MeterState {
 
     // Audio thread. `r` may equal `l` for mono signals.
     void analyze(const float* l, const float* r, int n) {
-        float pk[2] = {0.0f, 0.0f};
-        float ss[2] = {0.0f, 0.0f};
-        uint32_t clips = 0;
         const float* ch[2] = {l, r};
+        simd::Levels v;
+        uint32_t clips = 0;
         for (int c = 0; c < 2; ++c) {
-            const float* x = ch[c];
-            float p = 0.0f, s = 0.0f;
-            for (int i = 0; i < n; ++i) {
-                const float a = std::fabs(x[i]);
-                p = a > p ? a : p;
-                s += x[i] * x[i];
-                if (a >= 0.99997f) ++clips;
-            }
-            pk[c] = p;
-            ss[c] = n > 0 ? s / static_cast<float>(n) : 0.0f;
-        }
-        for (int c = 0; c < 2; ++c) {
-            atomicMax(peak[c], pk[c]);
-            atomicMax(meanSquare[c], ss[c]);
+            if (c == 0 || r != l) v = simd::levels(ch[c], n, 0.99997f);
+            clips += v.over;
+            atomicMax(peak[c], v.peak);
+            atomicMax(meanSquare[c], n > 0 ? v.sumOfSquares / static_cast<float>(n) : 0.0f);
         }
         if (clips) clipCount.fetch_add(clips, std::memory_order_relaxed);
     }

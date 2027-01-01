@@ -96,6 +96,7 @@ protected:
         }
         wsum_.assign(size, 0.0f);
         mono_.assign(size, 0.0f);
+        compare_.assign(static_cast<size_t>(tmaxWide) * 2 + 2 * kMaxSearch + 16, 0.0f);
         marks_.assign(kMarkCap, Mark{});
         track_.assign(kTrackCap, Track{});
         const int maxLatency = hop_ + 3 * tmaxWide;
@@ -345,16 +346,29 @@ private:
                 const int r2 = std::min(kMaxSearch, std::max(2, static_cast<int>(T * 0.15f)));
                 double score[2 * kMaxSearch + 1];
                 int bi = 0;
+                // Every other sample is compared: the last mark's period, and
+                // the stretch the candidates lie in, as two interleaved halves.
+                const int terms = half + 1, pairs = terms + r2 + 1;
+                float* ref = compare_.data();
+                float* part[2] = {ref + terms, ref + terms + pairs};
+                float yy = 0.0f;
+                for (int k = 0; k < terms; ++k) {
+                    ref[k] = mono_[(lp - half + 2 * k) & mask_];
+                    yy += ref[k] * ref[k];
+                }
+                const int64_t from = lp + lag0 - r2 - half;
+                for (int k = 0; k < pairs; ++k) {
+                    part[0][k] = mono_[(from + 2 * k) & mask_];
+                    part[1][k] = mono_[(from + 2 * k + 1) & mask_];
+                }
                 for (int i = 0; i <= 2 * r2; ++i) {
-                    const int64_t q = lp + lag0 - r2 + i;
-                    double xy = 0.0, xx = 0.0, yy = 0.0;
-                    for (int k = -half; k <= half; k += 2) {
-                        const double xa = mono_[(q + k) & mask_], xb = mono_[(lp + k) & mask_];
-                        xy += xa * xb;
-                        xx += xa * xa;
-                        yy += xb * xb;
+                    const float* x = part[i & 1] + i / 2;
+                    float xy = 0.0f, xx = 0.0f;
+                    for (int k = 0; k < terms; ++k) {
+                        xy += x[k] * ref[k];
+                        xx += x[k] * x[k];
                     }
-                    score[i] = xy / std::sqrt(xx * yy + 1e-20);
+                    score[i] = xy / std::sqrt(static_cast<double>(xx) * yy + 1e-20);
                     if (score[i] > score[bi]) bi = i;
                 }
                 double frac = 0.0;
@@ -439,7 +453,7 @@ private:
 
     PitchDetector det_[4];
     SpscRing<PitchFrame> history_;
-    std::vector<float> in_[2], out_[2], wsum_, mono_, dry_, hann_;
+    std::vector<float> in_[2], out_[2], wsum_, mono_, dry_, hann_, compare_;
     std::vector<Mark> marks_;
     std::vector<Track> track_;
     AlignDelay align_[2];

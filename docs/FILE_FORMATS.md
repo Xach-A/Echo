@@ -15,6 +15,8 @@ take defaults, so files are forward- and backward-compatible.
 parameter IDs are ignored; missing parameters use their defaults; values are
 clamped to each parameter's range. On an input, `"voice": "Deep Voice"` marks
 an effect as part of that voice (so mixed voices can be taken out one by one).
+Some effects also keep a `"state"` text: the AI voice the model it uses, the
+girl voice what it has learned about the speaker.
 
 In a chain preset, an effect may also carry `"ui"`: a quick control on the
 Voices screen while that voice is selected. `"intensity"` (on a distortion
@@ -48,7 +50,7 @@ copy them out to export (or use the effects editor's preset manager).
 
 ```json
 {
-  "format": "echo.session", "version": 7, "firstRunCompleted": true,
+  "format": "echo.session", "version": 9, "firstRunCompleted": true,
   "autoNoiseSuppression": true, "nextId": 9,
   "strips": [{
     "id": 3, "name": "Microphone", "color": 4283411967, "group": "hardware",
@@ -107,7 +109,14 @@ copy them out to export (or use the effects editor's preset manager).
   (0–2) moved to Quality's five steps (1–3). Version 7: virtual-mic buses
   play in exclusive mode (`output.exclusive`), so screen shares can't record
   the voice from Echo; it is turned on once for older sessions and can be
-  turned off again.
+  turned off again. Version 8: virtual mics set to VB-CABLE's extra
+  16-channel input move to the cable's main one once. Version 9: the pitch
+  shifter's `quality` got a fourth choice made for voices (3); microphones
+  still at the old default (1) move to it once, and so do the settings kept
+  in `voiceSettings`. Your own presets keep what they were saved with. Older
+  versions don't know the effect `girl_voice`: they leave it out and keep the
+  voice's name. When such a file is loaded, an input with a voice that has it
+  gets it back.
 * `ui.themeMode`: 0 light, 1 dark, 2 match Windows, 3 Midnight, 4 Ocean,
   5 Forest, 6 Sunset, 7 Slate, 8 OLED black, 9 Rose, 10 Sand, 11 Mint,
   12 High contrast, 13 custom (`customTheme`). `accent`: coral, blue, green,
@@ -145,6 +154,18 @@ corrupt). Settings > Startup & data > Export/Import settings uses the same forma
 
 See `AI_VOICE.md`.
 
+## The realistic Girl Voice
+
+* `%APPDATA%\Echo\ai\chatterbox-s3gen.safetensors`: the network, as published
+  (`s3gen.safetensors` of Chatterbox, 1 GB). Echo downloads it when you ask for it;
+  a file from elsewhere works too if it is the same one. Delete it to get the space
+  back.
+* `voices\girl-voices.safetensors` next to Echo.exe: the six women. For each,
+  `<id>.print` (192 numbers: how she sounds), `<id>.tokens` (at least 132 speech
+  tokens, 25 a second) and `<id>.mel` (80 bands × 2 frames a token, natural
+  logarithm; the spectrogram of those tokens said by her), and in the file's notes
+  her name. `voices\CREDITS.txt` says where they come from.
+
 ## Effect and parameter IDs
 
 | Effect (`type`) | Parameter IDs |
@@ -172,7 +193,8 @@ See `AI_VOICE.md`.
 | `bitcrusher` | bits, downsample, dither, output, mix |
 | `character` | mode, intensity, noise, output, mix |
 | `robot` | mode, pitch, output, mix |
-| `pitch` | semitones, cents, formant, preserve, quality, output, mix |
+| `pitch` | semitones, cents, formant, preserve, quality (0 low latency, 1 balanced, 2 high quality: for any sound; 3 voice, the default: for one person speaking or singing), output, mix |
+| `girl_voice` | style (0 Realistic, 1 Quick), woman (0-5: Mia, Chloe, Ella, Ruby, Nora, Lena); of the quick voice: pitch, lively (Expression), size (Tone), breath; `state`: what was learned about the speaker: pitch in Hz, its spread in semitones, vocal tract in cm, seconds heard, first over second harmonic in dB, level, what the top gets in dB, then what the microphone adds or lacks in eight bands from 220 Hz to 7 kHz in dB, separated by `\|` (empty or incomplete = learn afresh) |
 | `pitch_lite` | semitones, cents, grain, mix |
 | `harmonizer` | interval1, level1, pan1, interval2, level2, pan2, dry, mode (0 semitones: interval1/2; 1 in key: steps1/2 along key/scale), key, scale, steps1, steps2 |
 | `doubler` | detune, delay, width, level, dry |

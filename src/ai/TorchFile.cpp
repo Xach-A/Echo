@@ -6,6 +6,8 @@
 #include <cstring>
 #include <functional>
 
+#include "ai/OnnxGraph.h"
+
 namespace echo::ai {
 
 namespace {
@@ -28,31 +30,6 @@ PyRef makeStr(std::string s, PyValue::Kind k = PyValue::Kind::Str) {
     auto v = make(k);
     v->s = std::move(s);
     return v;
-}
-
-float halfToFloat(uint16_t h) {
-    const uint32_t sign = static_cast<uint32_t>(h & 0x8000) << 16;
-    uint32_t exp = (h >> 10) & 0x1F, mant = h & 0x3FF, bits;
-    if (exp == 0) {
-        if (mant == 0) {
-            bits = sign;
-        } else { // subnormal
-            exp = 127 - 15 + 1;
-            while (!(mant & 0x400)) {
-                mant <<= 1;
-                --exp;
-            }
-            mant &= 0x3FF;
-            bits = sign | (exp << 23) | (mant << 13);
-        }
-    } else if (exp == 31) {
-        bits = sign | 0x7F800000u | (mant << 13);
-    } else {
-        bits = sign | ((exp - 15 + 127) << 23) | (mant << 13);
-    }
-    float f;
-    std::memcpy(&f, &bits, 4);
-    return f;
 }
 
 int dtypeSize(const std::string& d) {
@@ -475,15 +452,47 @@ bool TorchCheckpoint::read(const TensorRef& t, std::vector<float>& out, std::str
         if (error) *error = "Missing or unsupported tensor storage";
         return false;
     }
+    int64_t count = 1;
+    for (int64_t d : t.shape) count *= d;
+    const size_t dims = t.shape.size();
+    // Nearly every tensor is stored row by row without gaps: read just that
+    // part of the file, straight into place.
+    bool plain = t.offset >= 0 && count > 0;
+    int64_t step = 1;
+    for (size_t d = dims; d-- > 0;) {
+        if (t.shape[d] != 1 && (d >= t.strides.size() || t.strides[d] != step)) plain = false;
+        step *= t.shape[d];
+    }
+    if (plain && (t.dtype == "float32" || t.dtype == "float16")) {
+        const size_t n = static_cast<size_t>(count);
+        const uint64_t first = static_cast<uint64_t>(t.offset) * es, bytes = static_cast<uint64_t>(n) * es;
+        if (first + bytes > it->second.size) {
+            if (error) *error = "Tensor outside its storage";
+            return false;
+        }
+        FILE* f = static_cast<FILE*>(file_);
+        out.resize(n);
+        // Half-precision values are read into the end of the space and
+        // widened from the front.
+        auto* dst = reinterpret_cast<uint8_t*>(out.data()) + (n * 4 - static_cast<size_t>(bytes));
+        _fseeki64(f, static_cast<int64_t>(it->second.dataOffset + first), SEEK_SET);
+        if (std::fread(dst, 1, static_cast<size_t>(bytes), f) != bytes) {
+            if (error) *error = "Can't read a tensor";
+            return false;
+        }
+        if (es == 2)
+            for (size_t k = 0; k < n; ++k) {
+                const float v = halfToFloat(u16(dst + 2 * k));
+                std::memcpy(&out[k], &v, 4);
+            }
+        return true;
+    }
     std::vector<uint8_t> raw;
     if (!readEntry(it->second, raw)) {
         if (error) *error = "Can't read a tensor";
         return false;
     }
-    int64_t count = 1;
-    for (int64_t d : t.shape) count *= d;
     out.assign(static_cast<size_t>(count), 0.0f);
-    const size_t dims = t.shape.size();
     std::vector<int64_t> idx(dims, 0);
     auto value = [&](int64_t e, float& v) {
         const size_t b = static_cast<size_t>(e) * es;
